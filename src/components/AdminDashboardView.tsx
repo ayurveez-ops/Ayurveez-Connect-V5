@@ -4,6 +4,8 @@ import {
   XCircle,
   FileText,
   Eye,
+  EyeOff,
+  Upload,
   ShieldCheck,
   Lock,
   Unlock,
@@ -25,6 +27,7 @@ import {
   adminDeletePatientData,
   adminSetDoctorApproval,
   adminSetDoctorBlocked,
+  adminSetDoctorDirectoryVisibility,
   adminSetUserBlocked,
   adminUpdateDoctorRecords,
   getDoctorPrivate,
@@ -57,6 +60,7 @@ interface AdminDashboardViewProps {
   mode: AdminMode;
   onSwitchMode: (mode: AdminMode) => void;
   onOpenPayments?: () => void;
+  readOnly?: boolean;
 }
 
 interface DeleteTarget {
@@ -66,14 +70,80 @@ interface DeleteTarget {
   slug?: string;
 }
 
+async function compressCertificateFile(file: File): Promise<{ name: string; dataUrl: string }> {
+  if (file.type === 'application/pdf') {
+    if (file.size > 450 * 1024) {
+      throw new Error('PDF certificate must be 450 KB or smaller.');
+    }
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Could not read PDF file.'));
+      reader.readAsDataURL(file);
+    });
+    return { name: file.name.slice(0, 180), dataUrl };
+  }
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Please choose an image (JPG/PNG/WebP) or PDF file.');
+  }
+  const rawUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read image file.'));
+    reader.readAsDataURL(file);
+  });
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Could not decode image file.'));
+    el.src = rawUrl;
+  });
+  const maxDim = 1000;
+  let w = img.naturalWidth || img.width;
+  let h = img.naturalHeight || img.height;
+  if (w > maxDim || h > maxDim) {
+    const scale = maxDim / Math.max(w, h);
+    w = Math.round(w * scale);
+    h = Math.round(h * scale);
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, w);
+  canvas.height = Math.max(1, h);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas compression unavailable.');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  let dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+  if (dataUrl.length > 620000) {
+    dataUrl = canvas.toDataURL('image/jpeg', 0.55);
+  }
+  if (dataUrl.length > 640000) {
+    throw new Error('Compressed certificate is still too large. Please upload a smaller image.');
+  }
+  return { name: file.name.slice(0, 180), dataUrl };
+}
+
 export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   mode,
   onSwitchMode,
   onOpenPayments,
+  readOnly = false,
 }) => {
-  const { user, profile, authReady } = useAuth();
+  const { user, profile, authReady, isSuperAdmin, canAccessAdminPage } = useAuth();
+  const pageKey =
+    mode === 'pending'
+      ? 'pending_doctors'
+      : mode === 'patients'
+        ? 'patients'
+        : mode === 'all'
+          ? 'all_doctors'
+          : null;
   const isAuthorizedAdmin = Boolean(
-    authReady && user && profile?.role === 'admin' && auth.currentUser?.uid === user.uid
+    authReady &&
+      user &&
+      auth.currentUser?.uid === user.uid &&
+      (isSuperAdmin || profile?.role === 'admin' || (pageKey ? canAccessAdminPage(pageKey) : false))
   );
 
   const [doctors, setDoctors] = useState<DoctorPublic[]>([]);
@@ -126,8 +196,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     bankAccountNumber: string;
     bankIfscCode: string;
     upiId: string;
+    certificateName?: string;
+    certificateDataUrl?: string;
     clinics: ClinicInfo[];
   } | null>(null);
+  const [certUploading, setCertUploading] = useState(false);
 
   const loadAll = async (isActive?: () => boolean) => {
     if (!auth.currentUser || !isAuthorizedAdmin) {
@@ -352,9 +425,30 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       bankAccountNumber: p?.bankAccountNumber || '',
       bankIfscCode: p?.bankIfscCode || '',
       upiId: p?.upiId || '',
+      certificateName: p?.certificateName || '',
+      certificateDataUrl: p?.certificateDataUrl || '',
       clinics: (d.clinics || []).map((c) => ({ ...c })),
     });
     setEditingDoctor(true);
+  };
+
+  const handleCertificateReupload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setCertUploading(true);
+    setError(null);
+    try {
+      const { name, dataUrl } = await compressCertificateFile(file);
+      setDocEditDraft((prev) =>
+        prev ? { ...prev, certificateName: name, certificateDataUrl: dataUrl } : prev
+      );
+      flashNotice(`Ready to save new certificate: ${name}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not process certificate file.');
+    } finally {
+      setCertUploading(false);
+    }
   };
 
   const handleSaveAdminDoctorEdit = async () => {
@@ -385,6 +479,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           bankAccountNumber: docEditDraft.bankAccountNumber,
           bankIfscCode: docEditDraft.bankIfscCode,
           upiId: docEditDraft.upiId,
+          ...(docEditDraft.certificateDataUrl
+            ? {
+                certificateName: docEditDraft.certificateName || 'certificate',
+                certificateDataUrl: docEditDraft.certificateDataUrl,
+              }
+            : {}),
         }
       );
 
@@ -415,6 +515,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     bankAccountNumber: docEditDraft.bankAccountNumber.trim(),
                     bankIfscCode: docEditDraft.bankIfscCode.trim().toUpperCase(),
                     upiId: docEditDraft.upiId.trim(),
+                    ...(docEditDraft.certificateDataUrl
+                      ? {
+                          certificateName: docEditDraft.certificateName || prev.priv.certificateName,
+                          certificateDataUrl: docEditDraft.certificateDataUrl,
+                        }
+                      : {}),
                   }
                 : null,
             }
@@ -486,6 +592,30 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       flashNotice(isLocked ? `Unlocked ${doc.name}.` : `Locked access for ${doc.name}.`);
     } catch {
       setError('Could not update doctor lock status.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleDoctorDirectoryVisibility = async (doc: DoctorPublic) => {
+    const nextHidden = !doc.hiddenFromDirectory;
+    setBusyId(doc.doctorId);
+    setError(null);
+    try {
+      await adminSetDoctorDirectoryVisibility(doc.doctorId, nextHidden);
+      await loadAll();
+      if (doctorDetail?.doctor.doctorId === doc.doctorId) {
+        setDoctorDetail((prev) =>
+          prev ? { ...prev, doctor: { ...prev.doctor, hiddenFromDirectory: nextHidden } } : null
+        );
+      }
+      flashNotice(
+        nextHidden
+          ? `${doc.name} is now hidden from Verified Ayurvedic Doctors (doctor can still access their terminal).`
+          : `${doc.name} is now visible in Verified Ayurvedic Doctors.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update directory visibility.');
     } finally {
       setBusyId(null);
     }
@@ -975,6 +1105,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           >
                             {isLocked ? 'Locked' : doc.approvalStatus}
                           </span>
+                          {doc.hiddenFromDirectory && (
+                            <span className="px-2 py-0.5 rounded-md border border-slate-300 bg-slate-100 text-slate-700 text-[10px] font-semibold uppercase tracking-wider">
+                              Hidden from directory
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs text-[#1B6650] font-medium">
                           {doc.degree} · Reg: {doc.registrationNumber} · {doc.stateCouncil}
@@ -995,35 +1130,53 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           <Eye className="w-3.5 h-3.5" />
                           <span>View data &amp; cert</span>
                         </button>
-                        <button
-                          type="button"
-                          disabled={busyId === doc.doctorId}
-                          onClick={() => void handleToggleDoctorLock(doc)}
-                          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-50 ${
-                            isLocked
-                              ? 'border-[#1B6650] text-[#1B6650] hover:bg-[#E3EFEA]'
-                              : 'border-[#C49A3B] text-[#7A570F] hover:bg-[#FDF4DF]'
-                          }`}
-                        >
-                          {isLocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-                          <span>{isLocked ? 'Unlock' : 'Lock access'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyId === doc.doctorId}
-                          onClick={() =>
-                            setDeleteTarget({
-                              type: 'doctor',
-                              id: doc.doctorId,
-                              name: doc.name,
-                              slug: doc.slug,
-                            })
-                          }
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-300 text-rose-800 hover:bg-rose-50 text-xs font-semibold cursor-pointer disabled:opacity-50"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Delete</span>
-                        </button>
+                        {!readOnly && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busyId === doc.doctorId}
+                              onClick={() => void handleToggleDoctorDirectoryVisibility(doc)}
+                              title="Hide or show this doctor on Verified Ayurvedic Doctors without blocking their doctor terminal"
+                              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                                doc.hiddenFromDirectory
+                                  ? 'border-[#1B6650] text-[#1B6650] hover:bg-[#E3EFEA]'
+                                  : 'border-slate-300 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {doc.hiddenFromDirectory ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                              <span>{doc.hiddenFromDirectory ? 'Show in Directory' : 'Hide from Directory'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyId === doc.doctorId}
+                              onClick={() => void handleToggleDoctorLock(doc)}
+                              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                                isLocked
+                                  ? 'border-[#1B6650] text-[#1B6650] hover:bg-[#E3EFEA]'
+                                  : 'border-[#C49A3B] text-[#7A570F] hover:bg-[#FDF4DF]'
+                              }`}
+                            >
+                              {isLocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                              <span>{isLocked ? 'Unlock' : 'Lock access'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyId === doc.doctorId}
+                              onClick={() =>
+                                setDeleteTarget({
+                                  type: 'doctor',
+                                  id: doc.doctorId,
+                                  name: doc.name,
+                                  slug: doc.slug,
+                                })
+                              }
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-300 text-rose-800 hover:bg-rose-50 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Delete</span>
+                            </button>
+                          </>
+                        )}
                       </div>
                     </article>
                   );
@@ -1401,6 +1554,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         >
                           {isLocked ? 'Locked' : doc.approvalStatus}
                         </span>
+                        {doc.hiddenFromDirectory && (
+                          <span className="px-2 py-0.5 rounded-md border border-slate-300 bg-slate-100 text-slate-700 text-[10px] font-semibold uppercase tracking-wider">
+                            Hidden from directory
+                          </span>
+                        )}
                       </div>
                       <p className="text-sm text-[#1B6650] font-medium">
                         {doc.degree} · {doc.experienceYears} yrs exp
@@ -1419,6 +1577,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           Clinic: {doc.clinics[0].name} — {doc.clinics[0].address}
                         </p>
                       )}
+                      {doc.hiddenFromDirectory && (
+                        <p className="text-[11px] text-slate-600">
+                          Hidden from Verified Ayurvedic Doctors · Doctor can still access their terminal.
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -1431,39 +1594,59 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       <Eye className="w-3.5 h-3.5" />
                       <span>View data &amp; cert</span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={busyId === doc.doctorId}
-                      onClick={() => void handleToggleDoctorLock(doc)}
-                      className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-50 ${
-                        isLocked
-                          ? 'border-[#1B6650] text-[#1B6650] hover:bg-[#E3EFEA]'
-                          : 'border-[#C49A3B] text-[#7A570F] hover:bg-[#FDF4DF]'
-                      }`}
-                    >
-                      {isLocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-                      <span>{isLocked ? 'Unlock' : 'Lock access'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyId === doc.doctorId}
-                      onClick={() =>
-                        setDeleteTarget({
-                          type: 'doctor',
-                          id: doc.doctorId,
-                          name: doc.name,
-                          slug: doc.slug,
-                        })
-                      }
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-rose-300 text-rose-800 hover:bg-rose-50 text-xs font-semibold cursor-pointer disabled:opacity-50"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Delete</span>
-                    </button>
+                    {!readOnly && (
+                      <>
+                        {doc.approvalStatus === 'approved' && (
+                          <button
+                            type="button"
+                            disabled={busyId === doc.doctorId}
+                            onClick={() => void handleToggleDoctorDirectoryVisibility(doc)}
+                            title="Hide or show this doctor on Verified Ayurvedic Doctors without blocking their doctor terminal"
+                            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                              doc.hiddenFromDirectory
+                                ? 'border-[#1B6650] text-[#1B6650] hover:bg-[#E3EFEA]'
+                                : 'border-slate-300 text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            {doc.hiddenFromDirectory ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                            <span>{doc.hiddenFromDirectory ? 'Show in Directory' : 'Hide from Directory'}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={busyId === doc.doctorId}
+                          onClick={() => void handleToggleDoctorLock(doc)}
+                          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                            isLocked
+                              ? 'border-[#1B6650] text-[#1B6650] hover:bg-[#E3EFEA]'
+                              : 'border-[#C49A3B] text-[#7A570F] hover:bg-[#FDF4DF]'
+                          }`}
+                        >
+                          {isLocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                          <span>{isLocked ? 'Unlock' : 'Lock access'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === doc.doctorId}
+                          onClick={() =>
+                            setDeleteTarget({
+                              type: 'doctor',
+                              id: doc.doctorId,
+                              name: doc.name,
+                              slug: doc.slug,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-rose-300 text-rose-800 hover:bg-rose-50 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
 
-                {doc.approvalStatus === 'pending' && !isLocked ? (
+                {doc.approvalStatus === 'pending' && !isLocked && !readOnly ? (
                   <div className="flex flex-col sm:flex-row gap-2 pt-3 border-t border-[#E4D9BE]">
                     <input
                       type="text"
@@ -1617,7 +1800,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                {!doctorDetail.loading && !editingDoctor && (
+                {!doctorDetail.loading && !editingDoctor && !readOnly && (
                   <button
                     type="button"
                     onClick={startAdminDoctorEdit}
@@ -1904,6 +2087,65 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         />
                       </div>
                     ))}
+                  </div>
+
+                  {/* Certificate Re-upload */}
+                  <div className="p-4 rounded-xl bg-white border border-[#E4D9BE] space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-bold uppercase tracking-wider text-[#9E7420]">
+                          Registration Certificate (Image / PDF)
+                        </div>
+                        <p className="text-[11px] text-[#4A645B]">
+                          Re-upload or replace the doctor&apos;s council registration certificate (JPG, PNG, WebP, or PDF ≤ 450 KB).
+                        </p>
+                      </div>
+                      <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] font-semibold cursor-pointer">
+                        <Upload className="w-3.5 h-3.5 text-[#D8B45F]" />
+                        <span>{certUploading ? 'Processing...' : docEditDraft.certificateDataUrl ? 'Change Certificate' : 'Upload Certificate'}</span>
+                        <input
+                          type="file"
+                          accept="image/*,application/pdf"
+                          onChange={(e) => void handleCertificateReupload(e)}
+                          disabled={certUploading}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                    {docEditDraft.certificateDataUrl ? (
+                      <div className="flex items-center gap-3 p-2.5 rounded-lg bg-[#FAF6EE] border border-[#E4D9BE]">
+                        {docEditDraft.certificateDataUrl.startsWith('data:image/') ? (
+                          <img
+                            src={docEditDraft.certificateDataUrl}
+                            alt="Certificate preview"
+                            className="w-16 h-12 rounded-md object-cover border border-[#C49A3B]/40 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-md bg-[#E3EFEA] text-[#0D3B2E] flex items-center justify-center shrink-0">
+                            <FileText className="w-5 h-5" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="font-semibold text-[#0D3B2E] truncate">
+                            {docEditDraft.certificateName || 'Uploaded certificate'}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCertPreview({
+                                name: docEditDraft.certificateName || 'Certificate',
+                                url: docEditDraft.certificateDataUrl || '',
+                              })
+                            }
+                            className="text-[11px] font-semibold text-[#1B6650] underline cursor-pointer"
+                          >
+                            Preview full size
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-[#4A645B] italic">No certificate uploaded yet.</p>
+                    )}
                   </div>
 
                   <div className="flex justify-end gap-2 pt-2">

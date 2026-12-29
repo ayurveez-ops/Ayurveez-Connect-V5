@@ -26,6 +26,7 @@ import {
   User,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useSiteConfig } from '../contexts/SiteConfigContext';
 import {
   getDoctorPrivate,
   updateDoctorPayoutDetails,
@@ -34,10 +35,10 @@ import {
 } from '../lib/firestoreService';
 import {
   ALL_DAYS,
-  AYURVEEZ_SUPPORT_WHATSAPP,
   buildDoctorChangeRequestWhatsAppUrl,
   DEFAULT_SLOTS,
   DOCTOR_LANGUAGE_OPTIONS,
+  getActiveAdminWhatsapp,
   getScheduleForMode,
   type ClinicInfo,
   type ConsultationMode,
@@ -80,7 +81,7 @@ const DOCTOR_FAQS: Array<{ q: string; a: string }> = [
   },
   {
     q: 'Why are my name, registration number, phone number, home address, bank details, and clinic details locked?',
-    a: 'Once saved, these sensitive fields are locked to protect your verified identity, prescriptions, and payouts. To update any locked field, tap the WhatsApp button to message our admin team on 8271890090 with a prefilled request.',
+    a: 'Once saved, these sensitive fields are locked to protect your verified identity, prescriptions, and payouts. To update any locked field, tap the WhatsApp button to message our admin team with a prefilled request.',
   },
   {
     q: 'How do I set different timings for Clinic Visits, Online Consultation, and Panchkarma Slots?',
@@ -116,7 +117,7 @@ const DOCTOR_FAQS: Array<{ q: string; a: string }> = [
   },
   {
     q: 'How do I update my clinic address, phone, timings, or consultation fee?',
-    a: 'Under "My Clinics" on this Profile page, click the edit icon on a saved clinic box to update its timings or add a new clinic. To change a saved clinic’s name, address, or phone number, tap the WhatsApp Admin button (8271890090).',
+    a: 'Under "My Clinics" on this Profile page, click the edit icon on a saved clinic box to update its timings or add a new clinic. To change a saved clinic’s name, address, or phone number, tap the WhatsApp Admin button.',
   },
   {
     q: 'How do I register clinic staff, send appointment letters, and track salaries?',
@@ -150,6 +151,7 @@ function serializeClinics(list: ClinicInfo[], fee: string): string {
 }
 
 export const DoctorProfileView: React.FC = () => {
+  useSiteConfig();
   const { user, profile, doctorProfile, refreshProfile } = useAuth();
   const [priv, setPriv] = useState<DoctorPrivate | null>(null);
   const [loadingPriv, setLoadingPriv] = useState(true);
@@ -682,7 +684,7 @@ export const DoctorProfileView: React.FC = () => {
     }
     if (isPayoutLocked) {
       setError(
-        'Your payout details are locked. Please contact us on WhatsApp 8271890090 to request any change.'
+        `Your payout details are locked. Please contact us on WhatsApp ${getActiveAdminWhatsapp()} to request any change.`
       );
       return;
     }
@@ -1109,7 +1111,7 @@ export const DoctorProfileView: React.FC = () => {
                   <p className="font-semibold text-[#0D3B2E] mt-0.5">
                     {medicineFulfillmentMode === 'self'
                       ? `By Myself (Doctor Clinic)${publicWhatsappNumber ? ` · WhatsApp +91 ${publicWhatsappNumber}` : ''}`
-                      : `Via Ayurveez Desk · WhatsApp +91 ${AYURVEEZ_SUPPORT_WHATSAPP}`}
+                      : `Via Ayurveez Desk · WhatsApp +91 ${getActiveAdminWhatsapp()}`}
                   </p>
                 </div>
                 <button
@@ -1136,7 +1138,7 @@ export const DoctorProfileView: React.FC = () => {
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1B6650] hover:bg-[#0D3B2E] text-[#FAF6EE] text-xs font-semibold transition-colors"
               >
                 <MessageCircle className="w-3.5 h-3.5 text-[#D8B45F]" />
-                <span>WhatsApp Admin ({AYURVEEZ_SUPPORT_WHATSAPP})</span>
+                <span>WhatsApp Admin ({getActiveAdminWhatsapp()})</span>
               </a>
             </div>
           </div>
@@ -1154,7 +1156,7 @@ export const DoctorProfileView: React.FC = () => {
                 className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1B6650] hover:bg-[#0D3B2E] text-[#FAF6EE] text-xs font-semibold shrink-0"
               >
                 <MessageCircle className="w-3.5 h-3.5 text-[#D8B45F]" />
-                <span>WhatsApp {AYURVEEZ_SUPPORT_WHATSAPP}</span>
+                <span>WhatsApp {getActiveAdminWhatsapp()}</span>
               </a>
             </div>
 
@@ -1289,7 +1291,7 @@ export const DoctorProfileView: React.FC = () => {
                         medicineFulfillmentMode === 'ayurveez' ? 'text-[#C8DBD3]' : 'text-[#4A645B]'
                       }`}
                     >
-                      Ayurveez handles medicine quoting, discounted payment links, packaging, and courier tracking via WhatsApp (+91 {AYURVEEZ_SUPPORT_WHATSAPP}).
+                      Ayurveez handles medicine quoting, discounted payment links, packaging, and courier tracking via WhatsApp (+91 {getActiveAdminWhatsapp()}).
                     </p>
                   </button>
 
@@ -1717,7 +1719,7 @@ export const DoctorProfileView: React.FC = () => {
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1B6650] text-[#FAF6EE] font-semibold"
                   >
                     <MessageCircle className="w-3 h-3 text-[#D8B45F]" />
-                    <span>WhatsApp {AYURVEEZ_SUPPORT_WHATSAPP}</span>
+                    <span>WhatsApp {getActiveAdminWhatsapp()}</span>
                   </a>
                 </div>
               )}
@@ -1983,7 +1985,7 @@ export const DoctorProfileView: React.FC = () => {
                 className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-[#1B6650] hover:bg-[#0D3B2E] text-[#FAF6EE] text-xs sm:text-sm font-semibold transition-colors"
               >
                 <MessageCircle className="w-4 h-4 text-[#D8B45F]" />
-                <span>WhatsApp {AYURVEEZ_SUPPORT_WHATSAPP} to change details</span>
+                <span>WhatsApp {getActiveAdminWhatsapp()} to change details</span>
               </a>
             ) : (
               <button

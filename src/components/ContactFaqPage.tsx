@@ -9,6 +9,7 @@ import {
   Stethoscope,
   Users,
 } from 'lucide-react';
+import { useSiteConfig } from '../contexts/SiteConfigContext';
 import { AYURVEEZ_SUPPORT_EMAIL, AYURVEEZ_SUPPORT_WHATSAPP } from '../lib/types';
 
 interface FaqItem {
@@ -47,7 +48,7 @@ const PATIENT_FAQS: FaqItem[] = [
   },
   {
     q: 'How do I order my prescribed Ayurvedic medicines?',
-    a: 'Open "Medications" from the menu to see your medicines grouped consultation-wise. Tap "Buy on WhatsApp" to request the best discounted price from Ayurveez (+91 8271890090). If your doctor manages medicines directly from their clinic, the button sends your medicine list straight to the doctor’s WhatsApp instead.',
+    a: 'Open "Medications" from the menu to see your medicines grouped consultation-wise. Tap "Buy on WhatsApp" to request the best discounted price from our support desk. If your doctor manages medicines directly from their clinic, the button sends your medicine list straight to the doctor’s WhatsApp instead.',
   },
   {
     q: 'How will I know when my medicine order is paid or shipped?',
@@ -71,14 +72,18 @@ const PATIENT_FAQS: FaqItem[] = [
   },
   {
     q: 'How do I cancel a medicine order or ask for a refund?',
-    a: 'Message our support team on WhatsApp (+91 8271890090) or email ayurveez@gmail.com with your Booking ID and registered phone number. We will assist you promptly with order cancellation, rescheduling, or billing queries.',
+    a: 'Message our support team on WhatsApp or email us using the contact details above with your Booking ID and registered phone number. We will assist you promptly with order cancellation, rescheduling, or billing queries.',
   },
 ];
 
 export const ContactFaqPage: React.FC = () => {
+  const { config } = useSiteConfig();
   const [openIdx, setOpenIdx] = useState<number | null>(0);
-  const supportWaUrl = `https://wa.me/91${AYURVEEZ_SUPPORT_WHATSAPP}?text=${encodeURIComponent(
-    'Namaste Ayurveez Connect Team, I need help with my consultation / account.'
+  const waNum = (config.adminWhatsappNumber || AYURVEEZ_SUPPORT_WHATSAPP).replace(/\D/g, '').slice(-10) || AYURVEEZ_SUPPORT_WHATSAPP;
+  const email = (config.supportEmail || '').trim() || AYURVEEZ_SUPPORT_EMAIL;
+  const hours = (config.contactHours || '').trim() || 'Mon – Sun · 9:00 AM – 8:00 PM IST';
+  const supportWaUrl = `https://wa.me/91${waNum}?text=${encodeURIComponent(
+    `Namaste ${config.websiteName || 'Ayurveez Connect'} Team, I need help with my consultation / account.`
   )}`;
 
   return (
@@ -107,19 +112,19 @@ export const ContactFaqPage: React.FC = () => {
           <MessageCircle className="w-6 h-6 text-[#D8B45F]" />
           <div className="text-xs text-[#C8DBD3]">WhatsApp Support</div>
           <div className="font-display text-xl font-semibold tabular-nums">
-            +91 {AYURVEEZ_SUPPORT_WHATSAPP}
+            +91 {waNum}
           </div>
           <div className="text-xs text-[#D8B45F] underline">Chat with us</div>
         </a>
 
         <a
-          href={`mailto:${AYURVEEZ_SUPPORT_EMAIL}`}
+          href={`mailto:${email}`}
           className="p-5 rounded-2xl bg-[#FDFBF6] hover:bg-[#FAF3E3] border border-[#E4D9BE] text-[#0D3B2E] space-y-2 transition-colors"
         >
           <Mail className="w-6 h-6 text-[#1B6650]" />
           <div className="text-xs text-[#4A645B]">Email Support</div>
           <div className="font-display text-lg sm:text-xl font-semibold break-all">
-            {AYURVEEZ_SUPPORT_EMAIL}
+            {email}
           </div>
           <div className="text-xs text-[#1B6650] underline">Send an email</div>
         </a>
@@ -127,8 +132,10 @@ export const ContactFaqPage: React.FC = () => {
         <div className="p-5 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] text-[#0D3B2E] space-y-2">
           <Clock className="w-6 h-6 text-[#9E7420]" />
           <div className="text-xs text-[#4A645B]">Support Hours</div>
-          <div className="font-display text-xl font-semibold">Mon – Sat</div>
-          <div className="text-xs text-[#355248] tabular-nums">9:00 AM – 8:00 PM IST</div>
+          <div className="font-display text-lg font-semibold leading-snug">{hours}</div>
+          {config.contactAddress && (
+            <div className="text-xs text-[#355248] line-clamp-2">{config.contactAddress}</div>
+          )}
         </div>
       </section>
 

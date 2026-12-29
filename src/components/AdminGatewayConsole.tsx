@@ -33,6 +33,7 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { auth } from '../lib/firebase';
 import {
+  adminDeleteAppointment,
   adminDeleteCatalogProduct,
   adminRejectAppointmentPayment,
   adminResendPaymentEmail,
@@ -82,6 +83,7 @@ import {
 } from '../lib/pgTypes';
 import { PrescriptionPrintModal } from './PrescriptionPrintModal';
 import { PaymentGatewayAdmin } from './PaymentGatewayAdmin';
+import { AdminSettingsPanel } from './AdminSettingsPanel';
 
 export type GatewayTab = 'overview' | 'payments' | 'settings' | 'catalog';
 type PaymentStatusTab = 'all' | 'pending' | 'verified' | 'rejected';
@@ -94,6 +96,13 @@ interface AdminGatewayConsoleProps {
   onOpenPendingDoctors?: () => void;
   onOpenPatients?: () => void;
   onOpenGoogleUsers?: () => void;
+  isSuperAdmin?: boolean;
+  canAccessDashboard?: boolean;
+  canAccessPayments?: boolean;
+  canAccessCatalog?: boolean;
+  readOnlyPayment?: boolean;
+  readOnlyCatalog?: boolean;
+  readOnlyDashboard?: boolean;
 }
 
 const EMPTY_PRODUCT_FORM = {
@@ -241,10 +250,24 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
   onOpenPendingDoctors,
   onOpenPatients,
   onOpenGoogleUsers,
+  isSuperAdmin = true,
+  canAccessDashboard = true,
+  canAccessPayments = true,
+  canAccessCatalog = true,
+  readOnlyPayment = false,
+  readOnlyCatalog = false,
+  readOnlyDashboard = false,
 }) => {
   const { user, profile, authReady } = useAuth();
   const isAuthorizedAdmin = Boolean(
-    authReady && user && profile?.role === 'admin' && auth.currentUser?.uid === user.uid
+    authReady &&
+      user &&
+      auth.currentUser?.uid === user.uid &&
+      (isSuperAdmin ||
+        profile?.role === 'admin' ||
+        canAccessDashboard ||
+        canAccessPayments ||
+        canAccessCatalog)
   );
 
   // Shared Ayurveez Connect state
@@ -257,6 +280,26 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
   const [pgProducts, setPgProducts] = useState<PgProduct[]>([]);
   const [confirmClearVerifiedApts, setConfirmClearVerifiedApts] = useState(false);
   const [clearingVerifiedApts, setClearingVerifiedApts] = useState(false);
+  const [deleteAptTarget, setDeleteAptTarget] = useState<Appointment | null>(null);
+  const [deletingApt, setDeletingApt] = useState(false);
+
+  const handleConfirmDeleteApt = async () => {
+    if (!deleteAptTarget) return;
+    setDeletingApt(true);
+    setError(null);
+    try {
+      await adminDeleteAppointment(deleteAptTarget.appointmentId);
+      setAppointments((prev) =>
+        prev.filter((a) => a.appointmentId !== deleteAptTarget.appointmentId)
+      );
+      flashNotice(`Deleted transaction ${deleteAptTarget.bookingId || deleteAptTarget.appointmentId}.`);
+      setDeleteAptTarget(null);
+    } catch {
+      setError('Could not delete transaction. Please try again.');
+    } finally {
+      setDeletingApt(false);
+    }
+  };
   const [gatewayFeed, setGatewayFeed] = useState<GatewayEventsResponse>({
     events: [],
     redisConfigured: false,
@@ -1753,30 +1796,43 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
                                   className={`${inputCls} pl-9`}
                                 />
                               </div>
-                              <div className="flex gap-2 justify-end">
-                                <button
-                                  type="button"
-                                  disabled={busyId === apt.appointmentId}
-                                  onClick={() => {
-                                    setRejectTarget(apt);
-                                    setRejectReason('');
-                                  }}
-                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-300 text-rose-800 hover:bg-rose-50 text-xs font-semibold cursor-pointer disabled:opacity-50"
-                                >
-                                  <XCircle className="w-4 h-4" />
-                                  <span>Reject</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={busyId === apt.appointmentId}
-                                  onClick={() => void handleVerify(apt)}
-                                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-semibold cursor-pointer disabled:opacity-50"
-                                >
-                                  <CheckCircle2 className="w-4 h-4 text-[#D8B45F]" />
-                                  <span>
-                                    {busyId === apt.appointmentId ? 'Verifying...' : 'Verify & Confirm'}
-                                  </span>
-                                </button>
+                              <div className="flex flex-wrap gap-2 justify-end">
+                                {!readOnlyDashboard && !readOnlyPayment && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={busyId === apt.appointmentId}
+                                      onClick={() => setDeleteAptTarget(apt)}
+                                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <span>Delete</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busyId === apt.appointmentId}
+                                      onClick={() => {
+                                        setRejectTarget(apt);
+                                        setRejectReason('');
+                                      }}
+                                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-300 text-rose-800 hover:bg-rose-50 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                                    >
+                                      <XCircle className="w-4 h-4" />
+                                      <span>Reject</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busyId === apt.appointmentId}
+                                      onClick={() => void handleVerify(apt)}
+                                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-semibold cursor-pointer disabled:opacity-50"
+                                    >
+                                      <CheckCircle2 className="w-4 h-4 text-[#D8B45F]" />
+                                      <span>
+                                        {busyId === apt.appointmentId ? 'Verifying...' : 'Verify & Confirm'}
+                                      </span>
+                                    </button>
+                                  </>
+                                )}
                               </div>
                             </div>
                           )}
@@ -1831,6 +1887,16 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
                                       <MessageCircle className="w-3.5 h-3.5" />
                                       <span>WhatsApp</span>
                                     </a>
+                                  )}
+                                  {!readOnlyDashboard && !readOnlyPayment && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setDeleteAptTarget(apt)}
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <span>Delete</span>
+                                    </button>
                                   )}
                                 </div>
                               </div>
@@ -1910,15 +1976,27 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
                                   Rejection email: {apt.rejectionEmailStatus || 'not sent'}
                                 </p>
                               </div>
-                              <button
-                                type="button"
-                                disabled={busyId === `resend_${apt.appointmentId}`}
-                                onClick={() => void handleResendEmail(apt, 'rejected')}
-                                className="self-start inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-                              >
-                                <Mail className="w-3.5 h-3.5" />
-                                <span>Resend Email</span>
-                              </button>
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={busyId === `resend_${apt.appointmentId}`}
+                                  onClick={() => void handleResendEmail(apt, 'rejected')}
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  <Mail className="w-3.5 h-3.5" />
+                                  <span>Resend Email</span>
+                                </button>
+                                {!readOnlyDashboard && !readOnlyPayment && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeleteAptTarget(apt)}
+                                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>Delete</span>
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           )}
                         </article>
@@ -1941,280 +2019,32 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
           initialTab="dashboard"
           adminEmail={user?.email || 'ayurveez@gmail.com'}
           onDataChange={() => void loadData()}
+          readOnly={readOnlyPayment}
+          isSuperAdmin={isSuperAdmin}
         />
       )}
 
       {/* ================================================================= */}
-      {/* VIEW 2: SETTINGS (View Mode + Click Edit to Update Business Info) */}
+      {/* VIEW 2: SETTINGS (Two-Column Sidebar + Staff RBAC)                */}
       {/* ================================================================= */}
-      {activeTab === 'settings' && (
-        <div className="space-y-5">
-          {/* Summary Card with Edit Button */}
-          <section className="rounded-2xl bg-[#0D3B2E] text-[#FAF6EE] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1 min-w-0">
-              <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-[#D8B45F]">
-                <Settings className="w-4 h-4 shrink-0" />
-                <span>Business &amp; Payment Settings</span>
-              </div>
-              <h2 className="font-display text-2xl sm:text-3xl font-semibold truncate">
-                {settingsForm.businessName || AYURVEEZ_PAY_CONFIG.businessName}
-              </h2>
-              <p className="text-xs text-[#D6E4DE] font-mono break-all">
-                Slug: {AYURVEEZ_PAY_CONFIG.businessSlug} · {settingsForm.websiteUrl}
-              </p>
-            </div>
-            <div className="flex flex-wrap sm:flex-col sm:items-end gap-2 text-xs shrink-0">
-              {!editingSettings && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSettingsBackup({ ...settingsForm });
-                    setEditingSettings(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C49A3B] hover:bg-[#D8B45F] text-[#09261E] font-bold cursor-pointer transition-colors"
-                >
-                  <Edit3 className="w-4 h-4" />
-                  <span>Edit Business Info</span>
-                </button>
-              )}
-              <span className="font-mono text-[#D8B45F]">
-                Platform fee: {settingsForm.platformFeePct}%
-              </span>
-            </div>
-          </section>
-
-          <form onSubmit={handleSaveSettings} className="space-y-5">
-            <div className="p-4 sm:p-6 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] space-y-4">
-              <div className="flex items-center justify-between gap-3 border-b border-[#E4D9BE] pb-2.5">
-                <div>
-                  <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#0D3B2E]">
-                    Business Details
-                  </h2>
-                  <p className="text-xs text-[#4A645B]">
-                    {editingSettings
-                      ? 'Update your business details below and click Save Settings.'
-                      : 'Click "Edit Business Info" above to make changes.'}
-                  </p>
-                </div>
-                {!editingSettings && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSettingsBackup({ ...settingsForm });
-                      setEditingSettings(true);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#0D3B2E]/30 text-[#0D3B2E] text-xs font-semibold cursor-pointer hover:bg-[#0D3B2E]/5 shrink-0"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    <span>Edit</span>
-                  </button>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className={labelCls}>Business Name</label>
-                  <input
-                    type="text"
-                    required
-                    disabled={!editingSettings}
-                    maxLength={120}
-                    value={settingsForm.businessName}
-                    onChange={(e) =>
-                      setSettingsForm((prev) => ({ ...prev, businessName: e.target.value }))
-                    }
-                    className={`${inputCls} ${!editingSettings ? 'bg-[#F2EBD9]/60 text-[#355248] cursor-default' : ''}`}
-                  />
-                </div>
-                <div>
-                  <label className={labelCls}>Business Slug (Locked)</label>
-                  <input
-                    type="text"
-                    disabled
-                    value={AYURVEEZ_PAY_CONFIG.businessSlug}
-                    className={`${inputCls} font-mono bg-[#F2EBD9] text-[#5A736A]`}
-                  />
-                </div>
-                <div>
-                  <label className={labelCls}>Website URL</label>
-                  <input
-                    type="url"
-                    disabled={!editingSettings}
-                    maxLength={240}
-                    value={settingsForm.websiteUrl}
-                    onChange={(e) =>
-                      setSettingsForm((prev) => ({ ...prev, websiteUrl: e.target.value }))
-                    }
-                    className={`${inputCls} ${!editingSettings ? 'bg-[#F2EBD9]/60 text-[#355248] cursor-default' : ''}`}
-                  />
-                </div>
-                <div>
-                  <label className={labelCls}>Support Email</label>
-                  <input
-                    type="email"
-                    disabled={!editingSettings}
-                    maxLength={200}
-                    value={settingsForm.supportEmail}
-                    onChange={(e) =>
-                      setSettingsForm((prev) => ({ ...prev, supportEmail: e.target.value }))
-                    }
-                    className={`${inputCls} ${!editingSettings ? 'bg-[#F2EBD9]/60 text-[#355248] cursor-default' : ''}`}
-                  />
-                </div>
-                <div>
-                  <label className={labelCls}>Checkout Gateway Base URL</label>
-                  <input
-                    type="url"
-                    disabled={!editingSettings}
-                    maxLength={240}
-                    value={settingsForm.gatewayBaseUrl}
-                    onChange={(e) =>
-                      setSettingsForm((prev) => ({ ...prev, gatewayBaseUrl: e.target.value }))
-                    }
-                    className={`${inputCls} font-mono ${!editingSettings ? 'bg-[#F2EBD9]/60 text-[#355248] cursor-default' : ''}`}
-                  />
-                </div>
-                <div>
-                  <label className={labelCls}>Verification Mode</label>
-                  <input
-                    type="text"
-                    disabled
-                    value="Manual Bank Verification"
-                    className={`${inputCls} bg-[#F2EBD9] text-[#5A736A]`}
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="p-4 sm:p-6 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] space-y-4">
-              <div className="border-b border-[#E4D9BE] pb-2.5">
-                <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#0D3B2E]">
-                  Bank, UPI &amp; Platform Fee
-                </h2>
-                <p className="text-xs text-[#4A645B]">
-                  Applies immediately to new consultation bookings and checkout screens on this website.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className={labelCls}>Platform Fee (%)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={50}
-                    step="0.1"
-                    required
-                    disabled={!editingSettings}
-                    value={settingsForm.platformFeePct}
-                    onChange={(e) =>
-                      setSettingsForm((prev) => ({ ...prev, platformFeePct: e.target.value }))
-                    }
-                    className={`${inputCls} font-mono font-bold ${!editingSettings ? 'bg-[#F2EBD9]/60 text-[#355248] cursor-default' : ''}`}
-                  />
-                </div>
-                <div>
-                  <label className={labelCls}>UPI ID</label>
-                  <input
-                    type="text"
-                    required
-                    disabled={!editingSettings}
-                    maxLength={100}
-                    value={settingsForm.upiId}
-                    onChange={(e) =>
-                      setSettingsForm((prev) => ({ ...prev, upiId: e.target.value }))
-                    }
-                    className={`${inputCls} font-mono ${!editingSettings ? 'bg-[#F2EBD9]/60 text-[#355248] cursor-default' : ''}`}
-                  />
-                </div>
-                <div>
-                  <label className={labelCls}>Account Holder Name</label>
-                  <input
-                    type="text"
-                    required
-                    disabled={!editingSettings}
-                    maxLength={120}
-                    value={settingsForm.accountName}
-                    onChange={(e) =>
-                      setSettingsForm((prev) => ({ ...prev, accountName: e.target.value }))
-                    }
-                    className={`${inputCls} ${!editingSettings ? 'bg-[#F2EBD9]/60 text-[#355248] cursor-default' : ''}`}
-                  />
-                </div>
-                <div>
-                  <label className={labelCls}>Bank Name</label>
-                  <input
-                    type="text"
-                    required
-                    disabled={!editingSettings}
-                    maxLength={120}
-                    value={settingsForm.bankName}
-                    onChange={(e) =>
-                      setSettingsForm((prev) => ({ ...prev, bankName: e.target.value }))
-                    }
-                    className={`${inputCls} ${!editingSettings ? 'bg-[#F2EBD9]/60 text-[#355248] cursor-default' : ''}`}
-                  />
-                </div>
-                <div>
-                  <label className={labelCls}>Account Number</label>
-                  <input
-                    type="text"
-                    required
-                    disabled={!editingSettings}
-                    maxLength={40}
-                    value={settingsForm.accountNumber}
-                    onChange={(e) =>
-                      setSettingsForm((prev) => ({ ...prev, accountNumber: e.target.value }))
-                    }
-                    className={`${inputCls} font-mono ${!editingSettings ? 'bg-[#F2EBD9]/60 text-[#355248] cursor-default' : ''}`}
-                  />
-                </div>
-                <div>
-                  <label className={labelCls}>IFSC Code</label>
-                  <input
-                    type="text"
-                    required
-                    disabled={!editingSettings}
-                    maxLength={20}
-                    value={settingsForm.ifscCode}
-                    onChange={(e) =>
-                      setSettingsForm((prev) => ({
-                        ...prev,
-                        ifscCode: e.target.value.toUpperCase(),
-                      }))
-                    }
-                    className={`${inputCls} font-mono ${!editingSettings ? 'bg-[#F2EBD9]/60 text-[#355248] cursor-default' : ''}`}
-                  />
-                </div>
-              </div>
-
-              {editingSettings && (
-                <div className="flex flex-col sm:flex-row justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (settingsBackup) setSettingsForm(settingsBackup);
-                      setSettingsBackup(null);
-                      setEditingSettings(false);
-                      setError(null);
-                    }}
-                    className="w-full sm:w-auto px-5 py-3 rounded-xl border border-[#E4D9BE] text-[#0D3B2E] text-sm font-semibold cursor-pointer hover:bg-[#F2EBD9]/60"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={savingSettings}
-                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-sm font-semibold cursor-pointer disabled:opacity-50"
-                  >
-                    <Save className="w-4 h-4 text-[#D8B45F]" />
-                    <span>{savingSettings ? 'Saving...' : 'Save Settings'}</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          </form>
-        </div>
+      {activeTab === 'settings' && isSuperAdmin && (
+        <AdminSettingsPanel
+          onSaved={(saved) => {
+            setSettingsForm((prev) => ({
+              ...prev,
+              platformFeePct: String(saved.platformFeePct ?? prev.platformFeePct),
+              upiId: saved.upiId ?? prev.upiId,
+              accountName: saved.accountName ?? prev.accountName,
+              bankName: saved.bankName ?? prev.bankName,
+              accountNumber: saved.accountNumber ?? prev.accountNumber,
+              ifscCode: saved.ifscCode ?? prev.ifscCode,
+              businessName: saved.businessName ?? prev.businessName,
+              websiteUrl: saved.websiteUrl ?? prev.websiteUrl,
+              supportEmail: saved.supportEmail ?? prev.supportEmail,
+              gatewayBaseUrl: saved.gatewayBaseUrl ?? prev.gatewayBaseUrl,
+            }));
+          }}
+        />
       )}
 
       {/* ================================================================= */}
@@ -2226,6 +2056,8 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
           initialTab="catalog"
           adminEmail={user?.email || 'ayurveez@gmail.com'}
           onDataChange={() => void loadData()}
+          readOnly={readOnlyCatalog}
+          isSuperAdmin={isSuperAdmin}
         />
       )}
 
@@ -2519,6 +2351,52 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
                 className="px-5 py-2.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
                 {clearingVerifiedApts ? 'Clearing...' : 'Confirm Clear All'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteAptTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#09261E]/70 backdrop-blur-xs"
+          onClick={() => !deletingApt && setDeleteAptTarget(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[#FAF6EE] border border-[#E4D9BE] shadow-2xl p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-800 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="font-display text-2xl font-semibold text-[#0D3B2E]">
+                  Delete transaction?
+                </h2>
+                <p className="text-xs text-[#4A645B] leading-relaxed">
+                  This permanently deletes the appointment payment record for{' '}
+                  <strong>{deleteAptTarget.patientName}</strong> (
+                  {deleteAptTarget.bookingId || deleteAptTarget.appointmentId}). This cannot be undone.
+                </p>
+              </div>
+            </div>
+            <div className="flex gap-2 justify-end pt-2">
+              <button
+                type="button"
+                disabled={deletingApt}
+                onClick={() => setDeleteAptTarget(null)}
+                className="px-4 py-2.5 rounded-xl border border-[#E4D9BE] text-xs font-semibold text-[#0D3B2E] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingApt}
+                onClick={() => void handleConfirmDeleteApt()}
+                className="px-5 py-2.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {deletingApt ? 'Deleting...' : 'Delete Permanently'}
               </button>
             </div>
           </div>

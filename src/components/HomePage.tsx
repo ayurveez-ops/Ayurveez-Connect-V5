@@ -7,6 +7,7 @@ import {
   Video,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useSiteConfig } from '../contexts/SiteConfigContext';
 import { getCopy } from '../lib/i18n';
 import { listApprovedDoctors } from '../lib/firestoreService';
 import type { DoctorPublic } from '../lib/types';
@@ -20,7 +21,24 @@ interface HomePageProps {
 
 export const HomePage: React.FC<HomePageProps> = ({ navigate, scrollToSection }) => {
   const { language } = useAuth();
+  const { config, heroImageResolvedUrl } = useSiteConfig();
   const copy = getCopy(language);
+  const heroEyebrow = (config.heroEyebrow || '').trim() || 'Ayurveez Teleconsultation';
+  const heroHeadline =
+    language === 'hi' ? copy.tagline : (config.heroHeadline || '').trim() || copy.tagline;
+  const heroTaglineHi = (config.heroTaglineHi || '').trim() || copy.taglineHi;
+  const heroDesc =
+    language === 'hi' ? copy.heroLead : (config.heroDescription || '').trim() || copy.heroLead;
+  const aboutEyebrow = (config.aboutEyebrow || '').trim() || 'Our Mission';
+  const aboutTitle =
+    language === 'hi' ? copy.aboutTitle : (config.aboutTitle || '').trim() || copy.aboutTitle;
+  const aboutP1 =
+    (config.aboutParagraph1 || '').trim() ||
+    'Ayurveez Connect brings classical Ayurvedic consultation into the comfort of every home. Every practitioner on the platform submits registration credentials and state council certificates for manual verification before seeing patients.';
+  const aboutP2 =
+    (config.aboutParagraph2 || '').trim() ||
+    'Patients enjoy simple Google sign-in, transparent time slots without double bookings, direct video or phone consultation links, and clear digital prescriptions with medicines, Pathya-Apathya diet advice, and lifestyle guidance.';
+  const activeHeroSrc = heroImageResolvedUrl || heroConsultationImg;
   const [doctors, setDoctors] = useState<DoctorPublic[]>([]);
   const [loadingDocs, setLoadingDocs] = useState(true);
   const [docError, setDocError] = useState<string | null>(null);
@@ -59,18 +77,20 @@ export const HomePage: React.FC<HomePageProps> = ({ navigate, scrollToSection })
         <div className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-12 items-stretch">
           <div className="lg:col-span-7 px-5 sm:px-8 lg:px-12 py-12 sm:py-16 lg:py-24 flex flex-col justify-center space-y-6 relative z-10">
             <p className="text-xs sm:text-sm font-semibold uppercase tracking-[0.2em] text-[#9E7420]">
-              Ayurveez Teleconsultation
+              {heroEyebrow}
             </p>
             <div className="space-y-3">
               <h1 className="font-display text-4xl sm:text-5xl lg:text-6xl font-semibold text-[#0D3B2E] leading-[1.06] tracking-tight">
-                {copy.tagline}
+                {heroHeadline}
               </h1>
-              <p className="font-devanagari text-lg text-[#1B6650] font-medium">
-                {copy.taglineHi}
-              </p>
+              {heroTaglineHi && (
+                <p className="font-devanagari text-lg text-[#1B6650] font-medium">
+                  {heroTaglineHi}
+                </p>
+              )}
             </div>
             <p className="text-base sm:text-lg text-[#2C4A3F] max-w-xl leading-relaxed">
-              {copy.heroLead}
+              {heroDesc}
             </p>
             <div className="flex flex-col sm:flex-row gap-3 pt-2">
               <button
@@ -94,8 +114,8 @@ export const HomePage: React.FC<HomePageProps> = ({ navigate, scrollToSection })
 
           <div className="lg:col-span-5 relative min-h-[260px] sm:min-h-[360px] bg-[#E3EFEA] overflow-hidden">
             <img
-              src={heroConsultationImg}
-              alt="Ayurvedic doctor consulting warmly with a patient across a wooden desk in a sunlit clinic"
+              src={activeHeroSrc}
+              alt={heroHeadline}
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover object-center lg:h-full"
             />
@@ -261,19 +281,15 @@ export const HomePage: React.FC<HomePageProps> = ({ navigate, scrollToSection })
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
           <div className="lg:col-span-5 space-y-2">
             <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#9E7420]">
-              Our Mission
+              {aboutEyebrow}
             </p>
             <h2 className="font-display text-3xl sm:text-4xl font-semibold text-[#0D3B2E]">
-              {copy.aboutTitle}
+              {aboutTitle}
             </h2>
           </div>
           <div className="lg:col-span-7 space-y-4 text-base text-[#2C4A3F] leading-relaxed">
-            <p>
-              Ayurveez Connect brings classical Ayurvedic consultation into the comfort of every home. Every practitioner on the platform submits registration credentials and state council certificates for manual verification before seeing patients.
-            </p>
-            <p>
-              Patients enjoy simple Google sign-in, transparent time slots without double bookings, direct video or phone consultation links, and clear digital prescriptions with medicines, Pathya-Apathya diet advice, and lifestyle guidance.
-            </p>
+            <p>{aboutP1}</p>
+            {aboutP2 && <p>{aboutP2}</p>}
           </div>
         </div>
       </section>

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowLeft, ShieldCheck, Stethoscope, User, MessageCircle, Mail } from 'lucide-react';
+import { useSiteConfig } from '../contexts/SiteConfigContext';
 import { AYURVEEZ_SUPPORT_EMAIL, AYURVEEZ_SUPPORT_WHATSAPP } from '../lib/types';
 
 interface LegalPageProps {
@@ -211,6 +212,7 @@ const DOCTOR_TERMS: TermsSection[] = [
 ];
 
 export const LegalPage: React.FC<LegalPageProps> = ({ type, onBack }) => {
+  const { config } = useSiteConfig();
   const isPrivacy = type === 'privacy';
   const [termsPortal, setTermsPortal] = useState<'patient' | 'doctor'>('patient');
 
@@ -340,7 +342,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({ type, onBack }) => {
             </div>
             <div className="flex flex-wrap gap-2 shrink-0">
               <a
-                href={`https://wa.me/91${AYURVEEZ_SUPPORT_WHATSAPP}`}
+                href={`https://wa.me/91${(config.adminWhatsappNumber || AYURVEEZ_SUPPORT_WHATSAPP).replace(/\D/g, '').slice(-10) || AYURVEEZ_SUPPORT_WHATSAPP}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#1B6650] hover:bg-[#0D3B2E] text-[#FAF6EE] text-xs font-bold"
@@ -349,11 +351,11 @@ export const LegalPage: React.FC<LegalPageProps> = ({ type, onBack }) => {
                 <span>WhatsApp Support</span>
               </a>
               <a
-                href={`mailto:${AYURVEEZ_SUPPORT_EMAIL}`}
+                href={`mailto:${(config.supportEmail || '').trim() || AYURVEEZ_SUPPORT_EMAIL}`}
                 className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white hover:bg-[#F2EBD9] border border-[#E4D9BE] text-[#0D3B2E] text-xs font-bold"
               >
                 <Mail className="w-4 h-4 text-[#9E7420]" />
-                <span>{AYURVEEZ_SUPPORT_EMAIL}</span>
+                <span>{(config.supportEmail || '').trim() || AYURVEEZ_SUPPORT_EMAIL}</span>
               </a>
             </div>
           </div>

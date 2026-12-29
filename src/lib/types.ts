@@ -27,6 +27,44 @@ export const AYURVEEZ_PAYMENT_DETAILS = {
 export const AYURVEEZ_SUPPORT_WHATSAPP = '8271890090';
 export const AYURVEEZ_SUPPORT_EMAIL = AYURVEEZ_PAYMENT_DETAILS.supportEmail;
 
+let runtimeAdminWhatsappDigits = AYURVEEZ_SUPPORT_WHATSAPP;
+
+export function normalizeIndianPhone10(raw?: string): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length >= 10) return digits.slice(-10);
+  return '';
+}
+
+export function setActiveAdminWhatsapp(raw?: string): void {
+  const clean = normalizeIndianPhone10(raw);
+  runtimeAdminWhatsappDigits = clean || AYURVEEZ_SUPPORT_WHATSAPP;
+}
+
+export function getActiveAdminWhatsapp(): string {
+  return runtimeAdminWhatsappDigits || AYURVEEZ_SUPPORT_WHATSAPP;
+}
+
+export function getAdminWhatsAppHref(message?: string): string {
+  const base = `https://wa.me/91${getActiveAdminWhatsapp()}`;
+  return message ? `${base}?text=${encodeURIComponent(message)}` : base;
+}
+
+export function normalizeDriveOrImageUrl(raw?: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('data:image/')) return trimmed;
+  const fileMatch = trimmed.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i);
+  if (fileMatch?.[1]) {
+    return `https://drive.google.com/thumbnail?id=${fileMatch[1]}&sz=w1600`;
+  }
+  const idMatch = trimmed.match(/drive\.google\.com\/(?:open|uc|thumbnail)\?[^#]*\bid=([a-zA-Z0-9_-]+)/i);
+  if (idMatch?.[1]) {
+    return `https://drive.google.com/thumbnail?id=${idMatch[1]}&sz=w1600`;
+  }
+  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('/')) return trimmed;
+  return '';
+}
+
 export type ConsultationMode = 'online' | 'clinic' | 'panchkarma';
 
 export const CONSULTATION_MODE_LABELS: Record<ConsultationMode, string> = {
@@ -75,7 +113,7 @@ export function buildDoctorChangeRequestWhatsAppUrl(input: {
     '',
     'Please help me verify and update these details.',
   ].filter(Boolean);
-  return `https://wa.me/91${AYURVEEZ_SUPPORT_WHATSAPP}?text=${encodeURIComponent(lines.join('\n'))}`;
+  return getAdminWhatsAppHref(lines.join('\n'));
 }
 
 export function computeFollowUpDateIso(visitDateIso: string, followUpDays?: number): string | null {
@@ -174,6 +212,57 @@ export function buildAyurveezPayCheckoutUrl(params: {
 export const MIN_BOOKING_LEAD_HOURS = 6;
 export const AMOUNT_LOCK_HOURS = 48;
 
+export type SocialPlatform =
+  | 'instagram'
+  | 'facebook'
+  | 'youtube'
+  | 'twitter'
+  | 'linkedin'
+  | 'telegram'
+  | 'website';
+
+export interface SocialLinkItem {
+  platform: SocialPlatform;
+  label?: string;
+  url: string;
+}
+
+export type AdminPageKey =
+  | 'dashboard'
+  | 'pending_doctors'
+  | 'all_doctors'
+  | 'patients'
+  | 'payment_gateway'
+  | 'medicine_orders'
+  | 'medicine_catalog';
+
+export const ADMIN_PAGE_OPTIONS: ReadonlyArray<{
+  key: AdminPageKey;
+  label: string;
+  description: string;
+}> = [
+  { key: 'dashboard', label: 'Dashboard', description: 'Admin overview stats & KPIs' },
+  { key: 'pending_doctors', label: 'Pending Doctors', description: 'Approve or reject doctor applications' },
+  { key: 'all_doctors', label: 'All Doctors', description: 'Doctor database, directory visibility & edits' },
+  { key: 'patients', label: 'Patients', description: 'Registered patients database & bookings' },
+  { key: 'payment_gateway', label: 'Payment Gateway', description: 'Pending verify, transactions & reports' },
+  { key: 'medicine_orders', label: 'Medicine Order', description: 'Prescription quotes, status & tracking' },
+  { key: 'medicine_catalog', label: 'Medicine Catalog', description: 'Store products, pricing & stock' },
+];
+
+export type AdminStaffRole = 'manager' | 'readonly';
+
+export interface AdminStaffRecord {
+  email: string;
+  role: AdminStaffRole;
+  roleLabel: string;
+  allowedPages: AdminPageKey[];
+  active: boolean;
+  createdBy?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface PlatformSettings {
   platformFeePct: number;
   upiId?: string;
@@ -185,8 +274,27 @@ export interface PlatformSettings {
   businessSlug?: 'ayurveez-connect';
   websiteUrl?: string;
   supportEmail?: string;
+  adminWhatsappNumber?: string;
   gatewayBaseUrl?: string;
   verificationMode?: 'manual_bank';
+  // Website content settings
+  websiteName?: string;
+  websiteTitle?: string;
+  websiteLogoUrl?: string;
+  heroEyebrow?: string;
+  heroHeadline?: string;
+  heroTaglineHi?: string;
+  heroDescription?: string;
+  heroImageUrl?: string;
+  aboutEyebrow?: string;
+  aboutTitle?: string;
+  aboutParagraph1?: string;
+  aboutParagraph2?: string;
+  contactPhone?: string;
+  contactAddress?: string;
+  contactHours?: string;
+  footerTagline?: string;
+  socialLinks?: SocialLinkItem[];
   updatedAt?: unknown;
   updatedBy?: string;
 }
@@ -317,6 +425,7 @@ export interface DoctorPublic {
   followUpPolicy?: 'free' | 'paid';
   followUpFeeMode?: 'same' | 'custom';
   followUpFee?: number;
+  hiddenFromDirectory?: boolean;
   rejectionReason?: string;
   blocked?: boolean;
   blockedReason?: string;
@@ -1371,7 +1480,7 @@ export function buildAdminMedicineOrderWhatsAppUrl(input: {
 }): string {
   const docDigits = (input.doctorWhatsapp || '').replace(/\D/g, '').slice(-10);
   const isSelfManaged = input.fulfillmentMode === 'self' && docDigits.length === 10;
-  const targetDigits = isSelfManaged ? docDigits : AYURVEEZ_ADMIN_ORDER_WHATSAPP;
+  const targetDigits = isSelfManaged ? docDigits : getActiveAdminWhatsapp();
   const recipient = isSelfManaged
     ? `Dr. ${input.doctorName?.replace(/^Dr\.?\s*/i, '').trim() || 'Doctor'}`
     : 'Ayurveez Team';

@@ -29,7 +29,34 @@ import {
   ShoppingBag,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useSiteConfig } from '../contexts/SiteConfigContext';
+import { getMyAdminStaffAccess } from '../lib/firestoreService';
 import { getCopy } from '../lib/i18n';
+import type { AdminPageKey, AdminStaffRecord } from '../lib/types';
+
+function routeForAdminPage(page: AdminPageKey): AppRoute {
+  switch (page) {
+    case 'dashboard':
+      return { view: 'admin_dashboard', tab: 'overview' };
+    case 'pending_doctors':
+      return { view: 'admin_pending' };
+    case 'all_doctors':
+      return { view: 'admin_all' };
+    case 'patients':
+      return { view: 'admin_patients' };
+    case 'payment_gateway':
+      return { view: 'admin_dashboard', tab: 'payments' };
+    case 'medicine_orders':
+      return { view: 'admin_medicine_orders' };
+    case 'medicine_catalog':
+      return { view: 'admin_dashboard', tab: 'catalog' };
+  }
+}
+
+function getFirstStaffRoute(staff: AdminStaffRecord): AppRoute | null {
+  if (!staff.active || !staff.allowedPages.length) return null;
+  return routeForAdminPage(staff.allowedPages[0]);
+}
 
 export type AppRoute =
   | { view: 'home'; section?: string }
@@ -76,9 +103,13 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
   setMenuOpen,
   navigate,
 }) => {
-  const { user, profile, language, setLanguage, signInWithGoogle, logout } = useAuth();
+  const { user, profile, staffAccess, isSuperAdmin, language, setLanguage, signInWithGoogle, logout } =
+    useAuth();
+  const { config, logoUrl } = useSiteConfig();
   const copy = getCopy(language);
+  const brandName = (config.websiteName || '').trim() || copy.brand;
   const role = user && profile ? profile.role : 'visitor';
+  const hasStaffPortal = Boolean(user && !isSuperAdmin && staffAccess?.active && staffAccess.allowedPages.length > 0);
   const [moreOpen, setMoreOpen] = React.useState(false);
 
   useEffect(() => {
@@ -99,8 +130,19 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
   const handleSignIn = async () => {
     setMenuOpen(false);
     const loaded = await signInWithGoogle('patient');
-    if (loaded?.role === 'admin') navigate({ view: 'admin_dashboard', tab: 'overview' });
-    else if (loaded?.role === 'doctor') navigate({ view: 'doctor_dashboard' });
+    if (loaded?.role === 'admin') {
+      navigate({ view: 'admin_dashboard', tab: 'overview' });
+    } else if (loaded?.role === 'doctor') {
+      navigate({ view: 'doctor_dashboard' });
+    } else if (loaded?.email) {
+      try {
+        const staff = await getMyAdminStaffAccess(loaded.email);
+        const firstRoute = staff ? getFirstStaffRoute(staff) : null;
+        if (firstRoute) navigate(firstRoute);
+      } catch {
+        // non-fatal
+      }
+    }
   };
 
   const handleSignOut = async () => {
@@ -127,11 +169,20 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
             <button
               type="button"
               onClick={() => go({ view: 'home' })}
-              className="flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+              className="flex items-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Leaf className="w-5 h-5 text-[#D8B45F] shrink-0" />
+              {logoUrl ? (
+                <img
+                  src={logoUrl}
+                  alt={brandName}
+                  referrerPolicy="no-referrer"
+                  className="h-9 w-9 rounded-lg object-contain bg-[#FAF6EE]/95 p-0.5 border border-[#D8B45F]/40 shrink-0"
+                />
+              ) : (
+                <Leaf className="w-5 h-5 text-[#D8B45F] shrink-0" />
+              )}
               <span className="font-display text-xl sm:text-2xl font-semibold tracking-tight text-[#FAF6EE]">
-                {copy.brand}
+                {brandName}
               </span>
             </button>
           </div>
@@ -142,16 +193,21 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
                 type="button"
                 onClick={() => {
                   if (role === 'admin') go({ view: 'admin_dashboard', tab: 'overview' });
-                  else if (role === 'doctor') go({ view: 'doctor_dashboard' });
+                  else if (hasStaffPortal && staffAccess) {
+                    const next = getFirstStaffRoute(staffAccess);
+                    go(next || { view: 'my_appointments' });
+                  } else if (role === 'doctor') go({ view: 'doctor_dashboard' });
                   else go({ view: 'my_appointments' });
                 }}
                 className="px-4 py-2 rounded-xl bg-[#C49A3B] hover:bg-[#D8B45F] text-[#09261E] text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               >
                 {role === 'admin'
                   ? 'Admin'
-                  : role === 'doctor'
-                    ? 'Dashboard'
-                    : profile?.displayName?.split(' ')[0] || 'Account'}
+                  : hasStaffPortal && staffAccess
+                    ? staffAccess.roleLabel || (staffAccess.role === 'manager' ? 'Manager' : 'Staff')
+                    : role === 'doctor'
+                      ? 'Dashboard'
+                      : profile?.displayName?.split(' ')[0] || 'Account'}
               </button>
             ) : (
               <button
@@ -181,10 +237,19 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
           <aside className="relative w-80 max-w-[85vw] h-full bg-[#FAF6EE] text-[#102A22] shadow-2xl flex flex-col border-r border-[#E4D9BE]">
             <div className="px-5 py-4 bg-[#0D3B2E] text-[#FAF6EE] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
-                <Leaf className="w-5 h-5 text-[#D8B45F] shrink-0" />
+                {logoUrl ? (
+                  <img
+                    src={logoUrl}
+                    alt={brandName}
+                    referrerPolicy="no-referrer"
+                    className="h-9 w-9 rounded-lg object-contain bg-[#FAF6EE]/95 p-0.5 border border-[#D8B45F]/40 shrink-0"
+                  />
+                ) : (
+                  <Leaf className="w-5 h-5 text-[#D8B45F] shrink-0" />
+                )}
                 <div className="min-w-0">
                   <div className="font-display text-xl font-semibold leading-tight truncate">
-                    Ayurveez Connect
+                    {brandName}
                   </div>
                   {user && profile?.email && (
                     <div className="text-[11px] text-[#D8B45F] truncate mt-0.5">
@@ -262,6 +327,35 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
                     <DrawerItem icon={<LogOut className="w-4 h-4" />} label="Sign out" onClick={handleSignOut} />
                   </div>
                 </>
+              )}
+
+              {hasStaffPortal && staffAccess && (
+                <div className="pt-2 mt-2 border-t border-[#E4D9BE] space-y-1">
+                  <div className="px-4 pt-1 pb-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#9E7420]">
+                    {staffAccess.roleLabel || 'Staff'} · {staffAccess.role === 'manager' ? 'Manager' : 'Read Only'}
+                  </div>
+                  {staffAccess.allowedPages.includes('dashboard') && (
+                    <DrawerItem icon={<LayoutDashboard className="w-4 h-4" />} label="Dashboard" onClick={() => go({ view: 'admin_dashboard', tab: 'overview' })} />
+                  )}
+                  {staffAccess.allowedPages.includes('pending_doctors') && (
+                    <DrawerItem icon={<UserCheck className="w-4 h-4" />} label="Pending doctors" onClick={() => go({ view: 'admin_pending' })} />
+                  )}
+                  {staffAccess.allowedPages.includes('all_doctors') && (
+                    <DrawerItem icon={<ShieldCheck className="w-4 h-4" />} label="All doctors" onClick={() => go({ view: 'admin_all' })} />
+                  )}
+                  {staffAccess.allowedPages.includes('patients') && (
+                    <DrawerItem icon={<Users className="w-4 h-4" />} label="Patients" onClick={() => go({ view: 'admin_patients' })} />
+                  )}
+                  {staffAccess.allowedPages.includes('payment_gateway') && (
+                    <DrawerItem icon={<CreditCard className="w-4 h-4" />} label="Payment Gateway" onClick={() => go({ view: 'admin_dashboard', tab: 'payments' })} />
+                  )}
+                  {staffAccess.allowedPages.includes('medicine_orders') && (
+                    <DrawerItem icon={<ShoppingBag className="w-4 h-4" />} label="Medicine Orders" onClick={() => go({ view: 'admin_medicine_orders' })} />
+                  )}
+                  {staffAccess.allowedPages.includes('medicine_catalog') && (
+                    <DrawerItem icon={<Package className="w-4 h-4" />} label="Medicine Catalog" onClick={() => go({ view: 'admin_dashboard', tab: 'catalog' })} />
+                  )}
+                </div>
               )}
             </nav>
 

@@ -10,13 +10,24 @@ import {
   OperationType,
   testConnection,
 } from '../lib/firebase';
-import { triggerWelcomeEmail } from '../lib/firestoreService';
-import type { DoctorPublic, Language, UserProfile, UserRole } from '../lib/types';
+import { getMyAdminStaffAccess, triggerWelcomeEmail } from '../lib/firestoreService';
+import type {
+  AdminPageKey,
+  AdminStaffRecord,
+  DoctorPublic,
+  Language,
+  UserProfile,
+  UserRole,
+} from '../lib/types';
 
 interface AuthContextValue {
   user: User | null;
   profile: UserProfile | null;
   doctorProfile: DoctorPublic | null;
+  staffAccess: AdminStaffRecord | null;
+  isSuperAdmin: boolean;
+  canAccessAdminPage: (page: AdminPageKey) => boolean;
+  canEditAdminPage: (page: AdminPageKey) => boolean;
   authReady: boolean;
   authError: string | null;
   language: Language;
@@ -33,6 +44,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [doctorProfile, setDoctorProfile] = useState<DoctorPublic | null>(null);
+  const [staffAccess, setStaffAccess] = useState<AdminStaffRecord | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [language, setLanguageState] = useState<Language>(() => {
@@ -183,6 +195,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
         }
 
+        // Fetch staff RBAC access for verified non-super-admin users
+        if (loadedProfile?.role === 'admin') {
+          if (authGenerationRef.current === genAtStart && auth.currentUser?.uid === uid) {
+            setStaffAccess(null);
+          }
+        } else if (firebaseUser.emailVerified && firebaseUser.email) {
+          try {
+            const staff = await getMyAdminStaffAccess(firebaseUser.email);
+            if (authGenerationRef.current === genAtStart && auth.currentUser?.uid === uid) {
+              setStaffAccess(staff && staff.active ? staff : null);
+            }
+          } catch {
+            if (authGenerationRef.current === genAtStart && auth.currentUser?.uid === uid) {
+              setStaffAccess(null);
+            }
+          }
+        } else if (authGenerationRef.current === genAtStart && auth.currentUser?.uid === uid) {
+          setStaffAccess(null);
+        }
+
         return loadedProfile;
       })();
 
@@ -211,6 +243,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } else {
         setProfile(null);
         setDoctorProfile(null);
+        setStaffAccess(null);
       }
       setAuthReady(true);
     });
@@ -252,6 +285,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(null);
     setProfile(null);
     setDoctorProfile(null);
+    setStaffAccess(null);
     await signOut(auth);
   }, []);
 
@@ -260,12 +294,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await loadUserRecords(auth.currentUser);
   }, [loadUserRecords]);
 
+  const isSuperAdmin = Boolean(user && profile?.role === 'admin');
+
+  const canAccessAdminPage = useCallback(
+    (page: AdminPageKey) => {
+      if (isSuperAdmin) return true;
+      return Boolean(user && staffAccess?.active && staffAccess.allowedPages.includes(page));
+    },
+    [isSuperAdmin, user, staffAccess]
+  );
+
+  const canEditAdminPage = useCallback(
+    (page: AdminPageKey) => {
+      if (isSuperAdmin) return true;
+      return Boolean(
+        user &&
+          staffAccess?.active &&
+          staffAccess.role === 'manager' &&
+          staffAccess.allowedPages.includes(page)
+      );
+    },
+    [isSuperAdmin, user, staffAccess]
+  );
+
   return (
     <AuthContext.Provider
       value={{
         user,
         profile,
         doctorProfile,
+        staffAccess,
+        isSuperAdmin,
+        canAccessAdminPage,
+        canEditAdminPage,
         authReady,
         authError,
         language,

@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import {
   clearVerifiedPgOrders,
+  deletePgOrder,
   deletePgProduct,
   getPgSettings,
   importPgBackupForAdmin,
@@ -71,6 +72,8 @@ interface PaymentGatewayAdminProps {
   initialTab?: PgAdminTab;
   adminEmail?: string;
   onDataChange?: () => void;
+  readOnly?: boolean;
+  isSuperAdmin?: boolean;
 }
 
 export const PaymentGatewayAdmin: React.FC<PaymentGatewayAdminProps> = ({
@@ -78,6 +81,8 @@ export const PaymentGatewayAdmin: React.FC<PaymentGatewayAdminProps> = ({
   initialTab,
   adminEmail = 'ayurveez@gmail.com',
   onDataChange,
+  readOnly = false,
+  isSuperAdmin = true,
 }) => {
   const defaultTab: PgAdminTab =
     initialTab || (mode === 'catalog' ? 'catalog' : 'dashboard');
@@ -89,6 +94,24 @@ export const PaymentGatewayAdmin: React.FC<PaymentGatewayAdminProps> = ({
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [clearModalOpen, setClearModalOpen] = useState(false);
   const [clearingVerified, setClearingVerified] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<PgOrder | null>(null);
+  const [deletingOne, setDeletingOne] = useState(false);
+
+  const handleConfirmDeleteOne = async () => {
+    if (!deleteTarget) return;
+    setDeletingOne(true);
+    try {
+      await deletePgOrder(deleteTarget.id);
+      setOrders((prev) => prev.filter((o) => o.id !== deleteTarget.id));
+      onDataChange?.();
+      notify(`Deleted transaction ${deleteTarget.orderNumber}.`);
+      setDeleteTarget(null);
+    } catch {
+      notify('Could not delete transaction. Please try again.', 'err');
+    } finally {
+      setDeletingOne(false);
+    }
+  };
 
   useEffect(() => {
     setTab(initialTab || (mode === 'catalog' ? 'catalog' : 'dashboard'));
@@ -187,7 +210,7 @@ export const PaymentGatewayAdmin: React.FC<PaymentGatewayAdminProps> = ({
           { id: 'pending', label: 'Pending Verify', badge: pendingCount },
           { id: 'transactions', label: 'Transactions' },
           { id: 'reports', label: 'Payment Reports' },
-          { id: 'settings', label: 'Gateway Settings' },
+          ...(isSuperAdmin ? [{ id: 'settings' as PgAdminTab, label: 'Gateway Settings' }] : []),
         ];
 
   return (
@@ -261,6 +284,8 @@ export const PaymentGatewayAdmin: React.FC<PaymentGatewayAdminProps> = ({
         <PendingSection
           orders={orders}
           settings={settings}
+          readOnly={readOnly}
+          onRequestDelete={(order) => setDeleteTarget(order)}
           onVerify={async (order) => {
             const now = new Date().toISOString();
             await updatePgOrderByAdmin(order.id, {
@@ -324,6 +349,8 @@ export const PaymentGatewayAdmin: React.FC<PaymentGatewayAdminProps> = ({
         <TransactionsSection
           orders={orders}
           verifiedCount={verifiedOrders.length}
+          readOnly={readOnly}
+          onRequestDelete={(order) => setDeleteTarget(order)}
           onOpenClearVerified={() => setClearModalOpen(true)}
         />
       ) : tab === 'catalog' ? (
@@ -370,6 +397,55 @@ export const PaymentGatewayAdmin: React.FC<PaymentGatewayAdminProps> = ({
           }}
           onNotify={notify}
         />
+      )}
+
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 bg-[#09261E]/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl border border-[#E4D9BE] p-5 sm:p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display text-xl font-semibold text-[#0D3B2E]">
+                    Delete transaction {deleteTarget.orderNumber}?
+                  </h3>
+                  <p className="text-xs text-[#4A645B] mt-1 leading-relaxed">
+                    This will permanently delete the payment record for{' '}
+                    <strong className="text-[#0D3B2E]">{deleteTarget.customerName}</strong> (
+                    {fmtInrPaise(deleteTarget.payableAmountPaise)}). This cannot be undone.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="h-8 w-8 rounded-lg border border-[#E4D9BE] flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#ECE6D8]">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="h-9 px-4 rounded-xl border border-[#E4D9BE] text-xs font-semibold text-[#0D3B2E] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingOne}
+                onClick={() => void handleConfirmDeleteOne()}
+                className="h-9 px-4 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{deletingOne ? 'Deleting...' : 'Delete Permanently'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {clearModalOpen && (
@@ -548,9 +624,11 @@ const DashboardSection: React.FC<{
 const PendingSection: React.FC<{
   orders: PgOrder[];
   settings: PgSettings;
+  readOnly?: boolean;
+  onRequestDelete: (order: PgOrder) => void;
   onVerify: (order: PgOrder) => Promise<void>;
   onReject: (order: PgOrder, reason: string) => Promise<void>;
-}> = ({ orders, settings, onVerify, onReject }) => {
+}> = ({ orders, settings, readOnly = false, onRequestDelete, onVerify, onReject }) => {
   const pending = orders.filter((o) => o.status === 'PAYMENT_VERIFICATION_PENDING');
   const [confirming, setConfirming] = useState<PgOrder | null>(null);
   const [bankChecked, setBankChecked] = useState(false);
@@ -623,17 +701,31 @@ const PendingSection: React.FC<{
                       <span>WhatsApp</span>
                     </a>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfirming(o);
-                      setBankChecked(false);
-                      setRejectReason('');
-                    }}
-                    className="h-8 px-3.5 rounded-lg bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-semibold cursor-pointer"
-                  >
-                    Review
-                  </button>
+                  {!readOnly && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirming(o);
+                          setBankChecked(false);
+                          setRejectReason('');
+                        }}
+                        className="h-8 px-3.5 rounded-lg bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-semibold cursor-pointer"
+                      >
+                        Review
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRequestDelete(o)}
+                        title="Delete transaction"
+                        aria-label={`Delete ${o.orderNumber}`}
+                        className="h-8 px-2.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete</span>
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             );
@@ -945,8 +1037,10 @@ const OrderManagementSection: React.FC<{
 const TransactionsSection: React.FC<{
   orders: PgOrder[];
   verifiedCount: number;
+  readOnly?: boolean;
+  onRequestDelete: (order: PgOrder) => void;
   onOpenClearVerified: () => void;
-}> = ({ orders, verifiedCount, onOpenClearVerified }) => {
+}> = ({ orders, verifiedCount, readOnly = false, onRequestDelete, onOpenClearVerified }) => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [methodFilter, setMethodFilter] = useState('all');
@@ -972,7 +1066,7 @@ const TransactionsSection: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-display text-2xl font-semibold text-[#0D3B2E]">Transactions</h2>
         <div className="flex flex-wrap items-center gap-2">
-          {verifiedCount > 0 && (
+          {verifiedCount > 0 && !readOnly && (
             <button
               type="button"
               onClick={onOpenClearVerified}
@@ -1050,12 +1144,13 @@ const TransactionsSection: React.FC<{
               <th className="py-2.5 px-3">Method</th>
               <th className="py-2.5 px-3">Status</th>
               <th className="py-2.5 px-3 text-right">Amount</th>
+              {!readOnly && <th className="py-2.5 px-3 text-right">Action</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-[#ECE6D8]">
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={6} className="p-8 text-center text-[#5A736A]">
+                <td colSpan={readOnly ? 6 : 7} className="p-8 text-center text-[#5A736A]">
                   No transactions found.
                 </td>
               </tr>
@@ -1082,6 +1177,20 @@ const TransactionsSection: React.FC<{
                   <td className="py-2.5 px-3 text-right font-mono font-bold text-[#0D3B2E]">
                     {fmtInrPaise(o.payableAmountPaise)}
                   </td>
+                  {!readOnly && (
+                    <td className="py-2.5 px-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => onRequestDelete(o)}
+                        title="Delete transaction"
+                        aria-label={`Delete ${o.orderNumber}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Delete</span>
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))
             )}

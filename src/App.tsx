@@ -1,12 +1,57 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { ShieldAlert, LogIn, X, Lock, LogOut, MapPin, Phone, Mail } from 'lucide-react';
+import {
+  ShieldAlert,
+  LogIn,
+  X,
+  Lock,
+  LogOut,
+  MapPin,
+  Phone,
+  Mail,
+  Leaf,
+  Clock,
+  MessageCircle,
+  Instagram,
+  Facebook,
+  Youtube,
+  Twitter,
+  Linkedin,
+  Send,
+  Globe,
+} from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { SiteConfigProvider, useSiteConfig } from './contexts/SiteConfigContext';
 import { ShellHeader, type AppRoute } from './components/ShellHeader';
 import { HomePage } from './components/HomePage';
 import { LegalPage } from './components/LegalPages';
 import { getCopy } from './lib/i18n';
-import { isAppointmentConfirmed, type Appointment } from './lib/types';
+import {
+  AYURVEEZ_SUPPORT_EMAIL,
+  AYURVEEZ_SUPPORT_WHATSAPP,
+  isAppointmentConfirmed,
+  type Appointment,
+  type SocialPlatform,
+} from './lib/types';
+
+function renderSocialIcon(platform: SocialPlatform) {
+  switch (platform) {
+    case 'instagram':
+      return <Instagram className="w-4 h-4" />;
+    case 'facebook':
+      return <Facebook className="w-4 h-4" />;
+    case 'youtube':
+      return <Youtube className="w-4 h-4" />;
+    case 'twitter':
+      return <Twitter className="w-4 h-4" />;
+    case 'linkedin':
+      return <Linkedin className="w-4 h-4" />;
+    case 'telegram':
+      return <Send className="w-4 h-4" />;
+    default:
+      return <Globe className="w-4 h-4" />;
+  }
+}
 
 const FindDoctorView = lazy(() =>
   import('./components/FindDoctorView').then((m) => ({ default: m.FindDoctorView }))
@@ -175,9 +220,36 @@ function pathForRoute(route: AppRoute): string {
 }
 
 const AppShell: React.FC = () => {
-  const { user, profile, doctorProfile, language, authReady, authError, clearAuthError, signInWithGoogle, logout } =
-    useAuth();
+  const {
+    user,
+    profile,
+    doctorProfile,
+    isSuperAdmin,
+    canAccessAdminPage,
+    canEditAdminPage,
+    language,
+    authReady,
+    authError,
+    clearAuthError,
+    signInWithGoogle,
+    logout,
+  } = useAuth();
+  const { config, logoUrl } = useSiteConfig();
   const copy = getCopy(language);
+  const brandName = (config.websiteName || '').trim() || copy.brand;
+  const footerWa =
+    (config.adminWhatsappNumber || AYURVEEZ_SUPPORT_WHATSAPP).replace(/\D/g, '').slice(-10) ||
+    AYURVEEZ_SUPPORT_WHATSAPP;
+  const footerEmail = (config.supportEmail || '').trim() || AYURVEEZ_SUPPORT_EMAIL;
+  const footerPhone = (config.contactPhone || '').trim() || `+91-${footerWa}`;
+  const footerAddress =
+    (config.contactAddress || '').trim() ||
+    'Vishnupuri Colony, Near Bengali Ashram, Gaya (823001), Bihar, India';
+  const footerHours = (config.contactHours || '').trim() || 'Mon – Sun · 9:00 AM – 8:00 PM IST';
+  const footerTagline =
+    (config.footerTagline || '').trim() ||
+    'Verified Ayurvedic consultations, digital prescriptions, and holistic clinic care — from home.';
+  const socialLinks = Array.isArray(config.socialLinks) ? config.socialLinks : [];
   const [route, setRoute] = useState<AppRoute>(() =>
     parseRouteFromPath(window.location.pathname, window.location.search, window.location.hash)
   );
@@ -553,42 +625,80 @@ const AppShell: React.FC = () => {
           />
         );
 
-      case 'admin_dashboard':
+      case 'admin_dashboard': {
         if (!user) {
           return requireSignInPrompt(
             'Admin sign-in required',
-            'Sign in with the ayurveez@gmail.com Google account to open the Dashboard.'
+            'Sign in with your authorized Google account to open the Dashboard.'
           );
         }
-        if (role !== 'admin') {
+        const activeTab = route.tab || 'overview';
+        const canOpenSettings = isSuperAdmin;
+        const canOpenDashboard = canAccessAdminPage('dashboard');
+        const canOpenPayments = canAccessAdminPage('payment_gateway');
+        const canOpenCatalog = canAccessAdminPage('medicine_catalog');
+        const hasTabAccess =
+          activeTab === 'settings'
+            ? canOpenSettings
+            : activeTab === 'payments'
+              ? canOpenPayments
+              : activeTab === 'catalog'
+                ? canOpenCatalog
+                : canOpenDashboard || canOpenPayments || canOpenCatalog || canOpenSettings;
+        if (!hasTabAccess) {
           return renderUnauthorized(
-            'Only the Ayurveez Connect administrator (ayurveez@gmail.com) can access the Dashboard.'
+            'You do not have permission to open this section. Please contact the administrator.'
           );
         }
+        const effectiveTab =
+          activeTab === 'overview' && !canOpenDashboard && !isSuperAdmin
+            ? canOpenPayments
+              ? 'payments'
+              : canOpenCatalog
+                ? 'catalog'
+                : 'overview'
+            : activeTab;
         return (
           <AdminGatewayConsole
-            activeTab={route.tab || 'overview'}
+            activeTab={effectiveTab}
             onChangeTab={(tab) => navigate({ view: 'admin_dashboard', tab })}
             onOpenDoctors={() => navigate({ view: 'admin_all' })}
             onOpenPendingDoctors={() => navigate({ view: 'admin_pending' })}
             onOpenPatients={() => navigate({ view: 'admin_patients' })}
             onOpenGoogleUsers={() => navigate({ view: 'admin_google_users' })}
+            isSuperAdmin={isSuperAdmin}
+            canAccessDashboard={canOpenDashboard}
+            canAccessPayments={canOpenPayments}
+            canAccessCatalog={canOpenCatalog}
+            readOnlyPayment={!canEditAdminPage('payment_gateway')}
+            readOnlyCatalog={!canEditAdminPage('medicine_catalog')}
+            readOnlyDashboard={!canEditAdminPage('dashboard')}
           />
         );
+      }
 
       case 'admin_pending':
       case 'admin_all':
       case 'admin_patients':
-      case 'admin_google_users':
+      case 'admin_google_users': {
         if (!user) {
           return requireSignInPrompt(
             'Admin sign-in required',
-            'Sign in with the ayurveez@gmail.com Google account to open the admin dashboard.'
+            'Sign in with your authorized Google account to open the admin portal.'
           );
         }
-        if (role !== 'admin') {
+        const pageKey =
+          route.view === 'admin_pending'
+            ? 'pending_doctors'
+            : route.view === 'admin_patients'
+              ? 'patients'
+              : route.view === 'admin_all'
+                ? 'all_doctors'
+                : null;
+        const allowed = pageKey ? canAccessAdminPage(pageKey) : isSuperAdmin;
+        if (!allowed) {
           return renderUnauthorized(
-            'Only the Ayurveez Connect administrator (ayurveez@gmail.com) can access the admin dashboard.'
+            'You do not have permission to access this admin page.'
           );
         }
         return (
@@ -602,6 +712,7 @@ const AppShell: React.FC = () => {
                     ? 'google_users'
                     : 'all'
             }
+            readOnly={pageKey ? !canEditAdminPage(pageKey) : !isSuperAdmin}
             onSwitchMode={(nextMode) =>
               navigate({
                 view:
@@ -614,23 +725,29 @@ const AppShell: React.FC = () => {
                         : 'admin_all',
               })
             }
-            onOpenPayments={() => navigate({ view: 'admin_dashboard', tab: 'overview' })}
+            onOpenPayments={() =>
+              navigate({
+                view: 'admin_dashboard',
+                tab: canAccessAdminPage('dashboard') ? 'overview' : 'payments',
+              })
+            }
           />
         );
+      }
 
       case 'admin_medicine_orders':
         if (!user) {
           return requireSignInPrompt(
             'Admin sign-in required',
-            'Sign in with the ayurveez@gmail.com Google account to manage medicine orders.'
+            'Sign in with your authorized Google account to manage medicine orders.'
           );
         }
-        if (role !== 'admin') {
+        if (!canAccessAdminPage('medicine_orders')) {
           return renderUnauthorized(
-            'Only the Ayurveez Connect administrator (ayurveez@gmail.com) can access Medicine Orders.'
+            'You do not have permission to access Medicine Orders.'
           );
         }
-        return <AdminMedicineOrdersView />;
+        return <AdminMedicineOrdersView readOnly={!canEditAdminPage('medicine_orders')} />;
 
       case 'contact':
         return <ContactFaqPage />;
@@ -677,48 +794,192 @@ const AppShell: React.FC = () => {
 
       <footer
         id="contact"
-        className="no-print hidden md:block bg-[#0D3B2E] text-[#FAF6EE] pt-14 sm:pt-16 pb-8"
+        className="no-print bg-[#09261E] text-[#FAF6EE] border-t border-[#C49A3B]/35 pt-14 pb-8"
       >
-        <div className="max-w-7xl mx-auto px-5 sm:px-8 lg:px-12 grid grid-cols-1 md:grid-cols-3 gap-8">
-          <div className="space-y-2">
-            <h2 className="font-display text-3xl font-semibold text-[#FAF6EE]">
-              {copy.contactTitle}
-            </h2>
-            <p className="text-sm text-[#D6E4DE]">
-              Ayurveez Healthcare · Patient &amp; doctor onboarding support.
+        <div className="max-w-7xl mx-auto px-5 sm:px-8 lg:px-12 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-10">
+          {/* Brand Column */}
+          <div className="lg:col-span-4 space-y-4">
+            <button
+              type="button"
+              onClick={() => navigate({ view: 'home' })}
+              className="flex items-center gap-3 cursor-pointer text-left"
+            >
+              {logoUrl ? (
+                <img
+                  src={logoUrl}
+                  alt={brandName}
+                  referrerPolicy="no-referrer"
+                  className="h-11 w-11 rounded-xl object-contain bg-[#FAF6EE] p-1 border border-[#D8B45F]/50 shrink-0"
+                />
+              ) : (
+                <div className="w-11 h-11 rounded-xl bg-[#0D3B2E] border border-[#D8B45F]/40 flex items-center justify-center shrink-0">
+                  <Leaf className="w-5 h-5 text-[#D8B45F]" />
+                </div>
+              )}
+              <div>
+                <div className="font-display text-2xl font-semibold text-[#FAF6EE] leading-tight">
+                  {brandName}
+                </div>
+                <div className="text-[11px] uppercase tracking-[0.18em] text-[#D8B45F] font-medium">
+                  Classical Ayurveda
+                </div>
+              </div>
+            </button>
+            <p className="text-sm text-[#C8DBD3] leading-relaxed max-w-sm">
+              {footerTagline}
             </p>
+            {socialLinks.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {socialLinks.map((item, idx) => (
+                  <a
+                    key={`${item.platform}-${idx}`}
+                    href={item.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label={item.label || item.platform}
+                    title={item.label || item.platform}
+                    className="w-9 h-9 rounded-lg bg-[#0D3B2E] hover:bg-[#C49A3B] text-[#FAF6EE] hover:text-[#09261E] border border-[#C49A3B]/30 flex items-center justify-center transition-colors"
+                  >
+                    {renderSocialIcon(item.platform)}
+                  </a>
+                ))}
+              </div>
+            )}
           </div>
 
-          <div className="space-y-3 text-sm text-[#E9F2EE]">
-            <div className="flex items-start gap-2.5">
-              <MapPin className="w-4 h-4 text-[#D8B45F] mt-1 shrink-0" />
-              <span>Vishnupuri Colony, Near Bengali Ashram, Gaya (823001), Bihar, India</span>
-            </div>
-            <div className="flex items-center gap-2.5 tabular-nums">
-              <Phone className="w-4 h-4 text-[#D8B45F] shrink-0" />
-              <span>+91-8271890090</span>
-            </div>
-            <div className="flex items-center gap-2.5">
-              <Mail className="w-4 h-4 text-[#D8B45F] shrink-0" />
-              <a href="mailto:ayurveez@gmail.com" className="hover:text-[#D8B45F] transition-colors">
-                ayurveez@gmail.com
-              </a>
-            </div>
+          {/* Quick Links */}
+          <div className="lg:col-span-2 space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-[0.2em] text-[#D8B45F]">
+              Explore
+            </h3>
+            <ul className="space-y-2.5 text-sm text-[#D6E4DE]">
+              <li>
+                <button
+                  type="button"
+                  onClick={() => navigate({ view: 'home' })}
+                  className="hover:text-[#D8B45F] cursor-pointer transition-colors"
+                >
+                  Home
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => navigate({ view: 'find_doctor' })}
+                  className="hover:text-[#D8B45F] cursor-pointer transition-colors"
+                >
+                  Find a Doctor
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => navigate({ view: 'join_doctor' })}
+                  className="hover:text-[#D8B45F] cursor-pointer transition-colors"
+                >
+                  Join as Doctor
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => navigate({ view: 'contact' })}
+                  className="hover:text-[#D8B45F] cursor-pointer transition-colors"
+                >
+                  Contact &amp; FAQ
+                </button>
+              </li>
+            </ul>
           </div>
 
-          <div className="flex flex-col sm:flex-row md:flex-col items-start md:items-end justify-center gap-2 text-sm text-[#D6E4DE]">
-            <p className="text-xs uppercase tracking-[0.18em] text-[#D8B45F] font-semibold">
-              Ayurveez Connect
-            </p>
-            <p className="text-xs text-[#B6CFC5] md:text-right max-w-xs leading-relaxed">
-              Verified Ayurvedic consultations, digital prescriptions, and clinic care — from home.
-            </p>
+          {/* Patient & Legal */}
+          <div className="lg:col-span-2 space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-[0.2em] text-[#D8B45F]">
+              Policies
+            </h3>
+            <ul className="space-y-2.5 text-sm text-[#D6E4DE]">
+              <li>
+                <button
+                  type="button"
+                  onClick={() => navigate({ view: 'privacy' })}
+                  className="hover:text-[#D8B45F] cursor-pointer transition-colors"
+                >
+                  Privacy Policy
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => navigate({ view: 'terms' })}
+                  className="hover:text-[#D8B45F] cursor-pointer transition-colors"
+                >
+                  Terms &amp; Conditions
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => navigate({ view: 'home', section: 'about' })}
+                  className="hover:text-[#D8B45F] cursor-pointer transition-colors"
+                >
+                  About Us
+                </button>
+              </li>
+            </ul>
+          </div>
+
+          {/* Contact Column */}
+          <div className="lg:col-span-4 space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-[0.2em] text-[#D8B45F]">
+              Contact &amp; Support
+            </h3>
+            <div className="space-y-2.5 text-sm text-[#E9F2EE]">
+              <div className="flex items-start gap-2.5">
+                <MapPin className="w-4 h-4 text-[#D8B45F] mt-0.5 shrink-0" />
+                <span className="leading-relaxed text-[#D6E4DE]">{footerAddress}</span>
+              </div>
+              <div className="flex items-center gap-2.5 tabular-nums">
+                <Phone className="w-4 h-4 text-[#D8B45F] shrink-0" />
+                <a
+                  href={`tel:${footerPhone.replace(/[^\d+]/g, '')}`}
+                  className="hover:text-[#D8B45F] transition-colors"
+                >
+                  {footerPhone}
+                </a>
+              </div>
+              <div className="flex items-center gap-2.5 tabular-nums">
+                <MessageCircle className="w-4 h-4 text-[#D8B45F] shrink-0" />
+                <a
+                  href={`https://wa.me/91${footerWa}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:text-[#D8B45F] transition-colors"
+                >
+                  WhatsApp: +91 {footerWa}
+                </a>
+              </div>
+              <div className="flex items-center gap-2.5">
+                <Mail className="w-4 h-4 text-[#D8B45F] shrink-0" />
+                <a
+                  href={`mailto:${footerEmail}`}
+                  className="hover:text-[#D8B45F] transition-colors break-all"
+                >
+                  {footerEmail}
+                </a>
+              </div>
+              <div className="flex items-center gap-2.5">
+                <Clock className="w-4 h-4 text-[#D8B45F] shrink-0" />
+                <span className="text-[#C8DBD3] text-xs">{footerHours}</span>
+              </div>
+            </div>
           </div>
         </div>
 
-        <div className="max-w-7xl mx-auto px-5 sm:px-8 lg:px-12 mt-10 pt-6 border-t border-[#FAF6EE]/15 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#B6CFC5]">
-          <span>© {new Date().getFullYear()} Ayurveez Connect — Ayurvedic care, from home.</span>
-          <div className="flex items-center gap-4">
+        <div className="max-w-7xl mx-auto px-5 sm:px-8 lg:px-12 mt-12 pt-6 border-t border-[#FAF6EE]/12 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#9CBAB0]">
+          <span>
+            © {new Date().getFullYear()} {brandName}. All rights reserved.
+          </span>
+          <div className="flex items-center gap-5">
             <button
               type="button"
               onClick={() => navigate({ view: 'privacy' })}
@@ -733,6 +994,13 @@ const AppShell: React.FC = () => {
             >
               Terms
             </button>
+            <button
+              type="button"
+              onClick={() => navigate({ view: 'contact' })}
+              className="hover:text-[#D8B45F] cursor-pointer transition-colors"
+            >
+              Support
+            </button>
           </div>
         </div>
       </footer>
@@ -744,7 +1012,9 @@ export default function App() {
   return (
     <ErrorBoundary>
       <AuthProvider>
-        <AppShell />
+        <SiteConfigProvider>
+          <AppShell />
+        </SiteConfigProvider>
       </AuthProvider>
     </ErrorBoundary>
   );

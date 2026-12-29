@@ -19,10 +19,16 @@ import {
   AMOUNT_LOCK_HOURS,
   AYURVEEZ_PAY_CONFIG,
   AYURVEEZ_PAYMENT_DETAILS,
+  AYURVEEZ_SUPPORT_WHATSAPP,
   buildLockId,
   canDoctorRescheduleAppointment,
   getTodayIso,
+  normalizeDriveOrImageUrl,
+  normalizeIndianPhone10,
   slugifyDoctorName,
+  type AdminPageKey,
+  type AdminStaffRecord,
+  type AdminStaffRole,
   type AiSuggestionDraft,
   type AmountLock,
   type Appointment,
@@ -50,6 +56,8 @@ import {
   type Prescription,
   type ScheduleByMode,
   type SlipPaymentMode,
+  type SocialLinkItem,
+  type SocialPlatform,
   type TeamAccessRecord,
   type TeamMember,
   type TeamPayment,
@@ -116,7 +124,9 @@ export async function updateUserProfileFields(
 // -----------------------------------------------------------------------------
 // Doctors & Public Directory
 // -----------------------------------------------------------------------------
-export async function listApprovedDoctors(): Promise<DoctorPublic[]> {
+export async function listApprovedDoctors(opts?: {
+  includeHidden?: boolean;
+}): Promise<DoctorPublic[]> {
   const path = 'doctors';
   try {
     const q = query(
@@ -125,9 +135,29 @@ export async function listApprovedDoctors(): Promise<DoctorPublic[]> {
       limit(50)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as DoctorPublic);
+    const docs = snap.docs.map((d) => d.data() as DoctorPublic);
+    if (opts?.includeHidden) return docs;
+    return docs.filter((d) => !d.hiddenFromDirectory && !d.blocked);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function adminSetDoctorDirectoryVisibility(
+  doctorId: string,
+  hiddenFromDirectory: boolean
+): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Admin sign-in required.');
+  }
+  const path = `doctors/${doctorId}`;
+  try {
+    await updateDoc(doc(db, 'doctors', doctorId), {
+      hiddenFromDirectory: Boolean(hiddenFromDirectory),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 
@@ -597,6 +627,8 @@ export async function adminUpdateDoctorRecords(
     bankAccountNumber?: string;
     bankIfscCode?: string;
     upiId?: string;
+    certificateName?: string;
+    certificateDataUrl?: string;
   }
 ): Promise<void> {
   if (!auth.currentUser) {
@@ -684,6 +716,12 @@ export async function adminUpdateDoctorRecords(
         cleanPriv.bankIfscCode = privateUpdates.bankIfscCode.trim().toUpperCase().slice(0, 20);
       }
       if (privateUpdates.upiId !== undefined) cleanPriv.upiId = privateUpdates.upiId.trim().slice(0, 100);
+      if (privateUpdates.certificateName !== undefined) {
+        cleanPriv.certificateName = privateUpdates.certificateName.trim().slice(0, 200);
+      }
+      if (privateUpdates.certificateDataUrl !== undefined) {
+        cleanPriv.certificateDataUrl = privateUpdates.certificateDataUrl.slice(0, 650000);
+      }
       batch.update(privRef, cleanPriv);
     }
 
@@ -896,8 +934,30 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
     businessSlug: AYURVEEZ_PAY_CONFIG.businessSlug,
     websiteUrl: AYURVEEZ_PAY_CONFIG.websiteUrl,
     supportEmail: AYURVEEZ_PAYMENT_DETAILS.supportEmail,
+    adminWhatsappNumber: AYURVEEZ_SUPPORT_WHATSAPP,
     gatewayBaseUrl: AYURVEEZ_PAY_CONFIG.baseUrl,
     verificationMode: 'manual_bank',
+    websiteName: AYURVEEZ_PAY_CONFIG.businessName,
+    websiteTitle: 'Ayurveez Connect — Ayurvedic care, from home.',
+    websiteLogoUrl: '',
+    heroEyebrow: 'Ayurveez Teleconsultation',
+    heroHeadline: 'Ayurvedic care, from home.',
+    heroTaglineHi: 'आयुर्वेदिक उपचार, अब आपके घर से।',
+    heroDescription:
+      'Consult verified Ayurvedic doctors on video or phone, book clinic visits, and receive clear digital prescriptions.',
+    heroImageUrl: '',
+    aboutEyebrow: 'Our Mission',
+    aboutTitle: 'About Ayurveez Connect',
+    aboutParagraph1:
+      'Ayurveez Connect brings classical Ayurvedic consultation into the comfort of every home. Every practitioner on the platform submits registration credentials and state council certificates for manual verification before seeing patients.',
+    aboutParagraph2:
+      'Patients enjoy simple Google sign-in, transparent time slots without double bookings, direct video or phone consultation links, and clear digital prescriptions with medicines, Pathya-Apathya diet advice, and lifestyle guidance.',
+    contactPhone: `+91-${AYURVEEZ_SUPPORT_WHATSAPP}`,
+    contactAddress: 'Vishnupuri Colony, Near Bengali Ashram, Gaya (823001), Bihar, India',
+    contactHours: 'Mon – Sun · 9:00 AM – 8:00 PM IST',
+    footerTagline:
+      'Verified Ayurvedic consultations, digital prescriptions, and holistic clinic care — from home.',
+    socialLinks: [],
   };
   try {
     const snap = await getDoc(doc(db, 'settings', 'platform'));
@@ -912,6 +972,7 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
         typeof data.platformFeePct === 'number' && Number.isFinite(data.platformFeePct)
           ? data.platformFeePct
           : defaults.platformFeePct,
+      socialLinks: Array.isArray(data.socialLinks) ? data.socialLinks : [],
     };
   } catch {
     return defaults;
@@ -926,19 +987,36 @@ export async function adminUpdatePlatformFeePct(
   await adminUpdatePlatformSettings({ ...existing, platformFeePct }, adminEmail);
 }
 
+const VALID_SOCIAL_PLATFORMS: ReadonlySet<SocialPlatform> = new Set([
+  'instagram',
+  'facebook',
+  'youtube',
+  'twitter',
+  'linkedin',
+  'telegram',
+  'website',
+]);
+
+function sanitizeSocialLinks(links?: SocialLinkItem[]): SocialLinkItem[] {
+  if (!Array.isArray(links)) return [];
+  const out: SocialLinkItem[] = [];
+  for (const item of links) {
+    if (out.length >= 10) break;
+    const url = String(item?.url || '').trim().slice(0, 300);
+    if (!url || !/^https?:\/\//i.test(url)) continue;
+    const rawPlat = String(item?.platform || 'website').toLowerCase() as SocialPlatform;
+    const platform: SocialPlatform = VALID_SOCIAL_PLATFORMS.has(rawPlat) ? rawPlat : 'website';
+    out.push({
+      platform,
+      label: String(item?.label || '').trim().slice(0, 40),
+      url,
+    });
+  }
+  return out;
+}
+
 export async function adminUpdatePlatformSettings(
-  updates: {
-    platformFeePct: number;
-    upiId?: string;
-    accountName?: string;
-    bankName?: string;
-    accountNumber?: string;
-    ifscCode?: string;
-    businessName?: string;
-    websiteUrl?: string;
-    supportEmail?: string;
-    gatewayBaseUrl?: string;
-  },
+  updates: Partial<PlatformSettings> & { platformFeePct: number },
   adminEmail: string
 ): Promise<void> {
   if (!auth.currentUser) {
@@ -947,27 +1025,156 @@ export async function adminUpdatePlatformSettings(
   const pct = Math.max(0, Math.min(50, Math.round(Number(updates.platformFeePct) * 100) / 100));
   const path = 'settings/platform';
   try {
+    const existing = await getPlatformSettings();
+    const merged: PlatformSettings = { ...existing, ...updates };
+    const cleanWa = normalizeIndianPhone10(merged.adminWhatsappNumber) || AYURVEEZ_SUPPORT_WHATSAPP;
+    const cleanHero = normalizeDriveOrImageUrl(merged.heroImageUrl).slice(0, 500000);
+    const cleanLogo = normalizeDriveOrImageUrl(merged.websiteLogoUrl).slice(0, 250000);
+    const cleanSocials = sanitizeSocialLinks(merged.socialLinks);
+
     await setDoc(doc(db, 'settings', 'platform'), {
       platformFeePct: pct,
-      upiId: (updates.upiId ?? AYURVEEZ_PAYMENT_DETAILS.upiId).trim().slice(0, 100),
-      accountName: (updates.accountName ?? AYURVEEZ_PAYMENT_DETAILS.accountName).trim().slice(0, 120),
-      bankName: (updates.bankName ?? AYURVEEZ_PAYMENT_DETAILS.bankName).trim().slice(0, 120),
-      accountNumber: (updates.accountNumber ?? AYURVEEZ_PAYMENT_DETAILS.accountNumber).trim().slice(0, 40),
-      ifscCode: (updates.ifscCode ?? AYURVEEZ_PAYMENT_DETAILS.ifscCode).trim().toUpperCase().slice(0, 20),
-      businessName: (updates.businessName ?? AYURVEEZ_PAY_CONFIG.businessName).trim().slice(0, 120),
+      upiId: (merged.upiId ?? AYURVEEZ_PAYMENT_DETAILS.upiId).trim().slice(0, 100),
+      accountName: (merged.accountName ?? AYURVEEZ_PAYMENT_DETAILS.accountName).trim().slice(0, 120),
+      bankName: (merged.bankName ?? AYURVEEZ_PAYMENT_DETAILS.bankName).trim().slice(0, 120),
+      accountNumber: (merged.accountNumber ?? AYURVEEZ_PAYMENT_DETAILS.accountNumber).trim().slice(0, 40),
+      ifscCode: (merged.ifscCode ?? AYURVEEZ_PAYMENT_DETAILS.ifscCode).trim().toUpperCase().slice(0, 20),
+      businessName: (merged.businessName ?? AYURVEEZ_PAY_CONFIG.businessName).trim().slice(0, 120),
       businessSlug: AYURVEEZ_PAY_CONFIG.businessSlug,
-      websiteUrl: (updates.websiteUrl ?? AYURVEEZ_PAY_CONFIG.websiteUrl).trim().slice(0, 240),
-      supportEmail: (updates.supportEmail ?? AYURVEEZ_PAYMENT_DETAILS.supportEmail).trim().slice(0, 200),
-      gatewayBaseUrl: (updates.gatewayBaseUrl ?? AYURVEEZ_PAY_CONFIG.baseUrl)
+      websiteUrl: (merged.websiteUrl ?? AYURVEEZ_PAY_CONFIG.websiteUrl).trim().slice(0, 240),
+      supportEmail: (merged.supportEmail ?? AYURVEEZ_PAYMENT_DETAILS.supportEmail).trim().slice(0, 200),
+      adminWhatsappNumber: cleanWa,
+      gatewayBaseUrl: (merged.gatewayBaseUrl ?? AYURVEEZ_PAY_CONFIG.baseUrl)
         .trim()
         .replace(/\/+$/, '')
         .slice(0, 240),
       verificationMode: 'manual_bank',
+      websiteName: (merged.websiteName ?? AYURVEEZ_PAY_CONFIG.businessName).trim().slice(0, 80),
+      websiteTitle: (merged.websiteTitle ?? '').trim().slice(0, 140),
+      websiteLogoUrl: cleanLogo,
+      heroEyebrow: (merged.heroEyebrow ?? '').trim().slice(0, 80),
+      heroHeadline: (merged.heroHeadline ?? '').trim().slice(0, 140),
+      heroTaglineHi: (merged.heroTaglineHi ?? '').trim().slice(0, 140),
+      heroDescription: (merged.heroDescription ?? '').trim().slice(0, 500),
+      heroImageUrl: cleanHero,
+      aboutEyebrow: (merged.aboutEyebrow ?? '').trim().slice(0, 80),
+      aboutTitle: (merged.aboutTitle ?? '').trim().slice(0, 120),
+      aboutParagraph1: (merged.aboutParagraph1 ?? '').trim().slice(0, 1200),
+      aboutParagraph2: (merged.aboutParagraph2 ?? '').trim().slice(0, 1200),
+      contactPhone: (merged.contactPhone ?? '').trim().slice(0, 40),
+      contactAddress: (merged.contactAddress ?? '').trim().slice(0, 300),
+      contactHours: (merged.contactHours ?? '').trim().slice(0, 120),
+      footerTagline: (merged.footerTagline ?? '').trim().slice(0, 300),
+      socialLinks: cleanSocials,
       updatedBy: adminEmail.trim().slice(0, 200),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function adminDeleteAppointment(appointmentId: string): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Admin sign-in required.');
+  }
+  const path = `appointments/${appointmentId}`;
+  try {
+    await deleteDoc(doc(db, 'appointments', appointmentId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Admin Staff RBAC (/admin_staff/{email})
+// -----------------------------------------------------------------------------
+const VALID_ADMIN_PAGE_KEYS: ReadonlySet<AdminPageKey> = new Set([
+  'dashboard',
+  'pending_doctors',
+  'all_doctors',
+  'patients',
+  'payment_gateway',
+  'medicine_orders',
+  'medicine_catalog',
+]);
+
+export async function getMyAdminStaffAccess(email: string): Promise<AdminStaffRecord | null> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail) return null;
+  try {
+    const snap = await getDoc(doc(db, 'admin_staff', cleanEmail));
+    if (!snap.exists()) return null;
+    const data = snap.data() as AdminStaffRecord;
+    return data.active ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function listAdminStaffForAdmin(): Promise<AdminStaffRecord[]> {
+  if (!auth.currentUser) throw new Error('Admin sign-in required.');
+  const path = 'admin_staff';
+  try {
+    const snap = await getDocs(query(collection(db, path), limit(100)));
+    return snap.docs
+      .map((d) => d.data() as AdminStaffRecord)
+      .sort((a, b) => a.email.localeCompare(b.email));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function saveAdminStaffMember(input: {
+  email: string;
+  role: AdminStaffRole;
+  roleLabel: string;
+  allowedPages: AdminPageKey[];
+  active: boolean;
+  adminEmail: string;
+  isNew?: boolean;
+}): Promise<AdminStaffRecord> {
+  if (!auth.currentUser) throw new Error('Admin sign-in required.');
+  const cleanEmail = input.email.trim().toLowerCase().slice(0, 200);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error('Please enter a valid email address.');
+  }
+  const cleanLabel = input.roleLabel.trim().slice(0, 60) || (input.role === 'manager' ? 'Manager' : 'Read Only');
+  const cleanPages = Array.from(
+    new Set(input.allowedPages.filter((p) => VALID_ADMIN_PAGE_KEYS.has(p)))
+  ).slice(0, 7);
+  if (cleanPages.length === 0) {
+    throw new Error('Select at least one page for this staff member.');
+  }
+  const ref = doc(db, 'admin_staff', cleanEmail);
+  const path = `admin_staff/${cleanEmail}`;
+  try {
+    const existing = await getDoc(ref);
+    const payload = {
+      email: cleanEmail,
+      role: input.role,
+      roleLabel: cleanLabel,
+      allowedPages: cleanPages,
+      active: Boolean(input.active),
+      createdBy: input.adminEmail.trim().slice(0, 200),
+      createdAt: existing.exists() ? existing.data().createdAt || serverTimestamp() : serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(ref, payload);
+    return payload as AdminStaffRecord;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteAdminStaffMember(email: string): Promise<void> {
+  if (!auth.currentUser) throw new Error('Admin sign-in required.');
+  const cleanEmail = email.trim().toLowerCase();
+  const path = `admin_staff/${cleanEmail}`;
+  try {
+    await deleteDoc(doc(db, 'admin_staff', cleanEmail));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 

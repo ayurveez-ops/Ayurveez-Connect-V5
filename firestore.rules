@@ -37,6 +37,36 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
+    function isStaffForPage(page, requireWrite) {
+      return isVerified() &&
+        request.auth.token.email is string &&
+        exists(/databases/$(database)/documents/admin_staff/$(request.auth.token.email.lower())) &&
+        get(/databases/$(database)/documents/admin_staff/$(request.auth.token.email.lower())).data.get('active', false) == true &&
+        page in get(/databases/$(database)/documents/admin_staff/$(request.auth.token.email.lower())).data.get('allowedPages', []) &&
+        (!requireWrite || get(/databases/$(database)/documents/admin_staff/$(request.auth.token.email.lower())).data.get('role', 'readonly') == 'manager');
+    }
+    function isStaffForAnyPage(pages, requireWrite) {
+      return isVerified() &&
+        request.auth.token.email is string &&
+        exists(/databases/$(database)/documents/admin_staff/$(request.auth.token.email.lower())) &&
+        get(/databases/$(database)/documents/admin_staff/$(request.auth.token.email.lower())).data.get('active', false) == true &&
+        get(/databases/$(database)/documents/admin_staff/$(request.auth.token.email.lower())).data.get('allowedPages', []).hasAny(pages) &&
+        (!requireWrite || get(/databases/$(database)/documents/admin_staff/$(request.auth.token.email.lower())).data.get('role', 'readonly') == 'manager');
+    }
+    function isValidAdminStaff(data, emailKey) {
+      return data.keys().hasAll(['email', 'role', 'roleLabel', 'allowedPages', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'role', 'roleLabel', 'allowedPages', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.email is string && data.email == emailKey &&
+        isValidEmailKey(emailKey) &&
+        data.role in ['manager', 'readonly'] &&
+        data.roleLabel is string && data.roleLabel.size() >= 1 && data.roleLabel.size() <= 60 &&
+        data.allowedPages is list && data.allowedPages.size() >= 1 && data.allowedPages.size() <= 7 &&
+        data.allowedPages.hasOnly(['dashboard', 'pending_doctors', 'all_doctors', 'patients', 'payment_gateway', 'medicine_orders', 'medicine_catalog']) &&
+        data.active is bool &&
+        isOptString(data, 'createdBy', 200) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
     function isNotBlocked(uid) {
       return !exists(/databases/$(database)/documents/users/$(uid)) ||
         get(/databases/$(database)/documents/users/$(uid)).data.get('blocked', false) != true;
@@ -126,7 +156,7 @@ service cloud.firestore {
           'runsPanchkarmaClinic', 'panchkarmaClinicSameAsMain', 'panchkarmaClinic',
           'availableDays', 'timeSlots', 'scheduleByMode', 'preferredLanguage', 'languages',
           'approvalStatus', 'medicineFulfillmentMode', 'publicWhatsappNumber',
-          'followUpPolicy', 'followUpFeeMode', 'followUpFee',
+          'followUpPolicy', 'followUpFeeMode', 'followUpFee', 'hiddenFromDirectory',
           'rejectionReason', 'blocked', 'blockedReason', 'createdAt', 'updatedAt'
         ]) &&
         data.doctorId is string && data.doctorId == doctorId &&
@@ -160,6 +190,7 @@ service cloud.firestore {
         (!('followUpPolicy' in data) || data.followUpPolicy in ['free', 'paid']) &&
         (!('followUpFeeMode' in data) || data.followUpFeeMode in ['same', 'custom']) &&
         (!('followUpFee' in data) || (data.followUpFee is number && data.followUpFee >= 0 && data.followUpFee <= 50000)) &&
+        (!('hiddenFromDirectory' in data) || data.hiddenFromDirectory is bool) &&
         isOptString(data, 'rejectionReason', 400) &&
         (!('blocked' in data) || data.blocked is bool) &&
         isOptString(data, 'blockedReason', 400) &&
@@ -412,8 +443,13 @@ service cloud.firestore {
       return data.keys().hasAll(['platformFeePct', 'updatedAt']) &&
         data.keys().hasOnly([
           'platformFeePct', 'upiId', 'accountName', 'bankName', 'accountNumber', 'ifscCode',
-          'businessName', 'businessSlug', 'websiteUrl', 'supportEmail', 'gatewayBaseUrl',
-          'verificationMode', 'updatedBy', 'updatedAt'
+          'businessName', 'businessSlug', 'websiteUrl', 'supportEmail', 'adminWhatsappNumber',
+          'gatewayBaseUrl', 'verificationMode',
+          'websiteName', 'websiteTitle', 'websiteLogoUrl', 'heroEyebrow', 'heroHeadline', 'heroTaglineHi',
+          'heroDescription', 'heroImageUrl', 'aboutEyebrow', 'aboutTitle',
+          'aboutParagraph1', 'aboutParagraph2', 'contactPhone', 'contactAddress',
+          'contactHours', 'footerTagline', 'socialLinks',
+          'updatedBy', 'updatedAt'
         ]) &&
         data.platformFeePct is number && data.platformFeePct >= 0 && data.platformFeePct <= 50 &&
         isOptString(data, 'upiId', 100) &&
@@ -425,8 +461,30 @@ service cloud.firestore {
         (!('businessSlug' in data) || data.businessSlug == 'ayurveez-connect') &&
         isOptString(data, 'websiteUrl', 240) &&
         isOptString(data, 'supportEmail', 200) &&
+        isOptString(data, 'adminWhatsappNumber', 25) &&
         isOptString(data, 'gatewayBaseUrl', 240) &&
         (!('verificationMode' in data) || data.verificationMode == 'manual_bank') &&
+        isOptString(data, 'websiteName', 80) &&
+        isOptString(data, 'websiteTitle', 140) &&
+        isOptString(data, 'websiteLogoUrl', 250000) &&
+        isOptString(data, 'heroEyebrow', 80) &&
+        isOptString(data, 'heroHeadline', 140) &&
+        isOptString(data, 'heroTaglineHi', 140) &&
+        isOptString(data, 'heroDescription', 500) &&
+        isOptString(data, 'heroImageUrl', 500000) &&
+        isOptString(data, 'aboutEyebrow', 80) &&
+        isOptString(data, 'aboutTitle', 120) &&
+        isOptString(data, 'aboutParagraph1', 1200) &&
+        isOptString(data, 'aboutParagraph2', 1200) &&
+        isOptString(data, 'contactPhone', 40) &&
+        isOptString(data, 'contactAddress', 300) &&
+        isOptString(data, 'contactHours', 120) &&
+        isOptString(data, 'footerTagline', 300) &&
+        (!('socialLinks' in data) || (
+          data.socialLinks is list &&
+          data.socialLinks.size() <= 10 &&
+          (data.socialLinks.size() == 0 || data.socialLinks[0] is map)
+        )) &&
         isOptString(data, 'updatedBy', 200) &&
         data.updatedAt is timestamp;
     }
@@ -739,6 +797,25 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // Collection: /admin_staff/{emailKey} (Sub-admin managers & read-only staff)
+    // -------------------------------------------------------------------------
+    match /admin_staff/{emailKey} {
+      allow get: if isAdmin() || (
+        isVerified() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == emailKey
+      );
+      allow list: if isAdmin();
+
+      allow create, update: if isAdmin() &&
+        isValidEmailKey(emailKey) &&
+        isValidAdminStaff(incoming(), emailKey) &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidEmailKey(emailKey);
+    }
+
+    // -------------------------------------------------------------------------
     // Collection: /settings/{settingId} (Admin-only platform fee configuration)
     // -------------------------------------------------------------------------
     match /settings/{settingId} {
@@ -775,20 +852,20 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     match /pg_products/{productId} {
       allow get: if isValidId(productId);
-      allow list: if resource.data.active == true || isAdmin();
+      allow list: if resource.data.active == true || isAdmin() || isStaffForAnyPage(['medicine_catalog', 'dashboard'], false);
 
-      allow create: if isAdmin() &&
+      allow create: if (isAdmin() || isStaffForPage('medicine_catalog', true)) &&
         isValidId(productId) &&
         isValidPgProduct(incoming(), productId) &&
         incoming().updatedAt == request.time;
 
-      allow update: if isAdmin() &&
+      allow update: if (isAdmin() || isStaffForPage('medicine_catalog', true)) &&
         isValidId(productId) &&
         isValidPgProduct(incoming(), productId) &&
         incoming().id == existing().id &&
         incoming().updatedAt == request.time;
 
-      allow delete: if isAdmin() && isValidId(productId);
+      allow delete: if (isAdmin() || isStaffForPage('medicine_catalog', true)) && isValidId(productId);
     }
 
     // -------------------------------------------------------------------------
@@ -796,12 +873,12 @@ service cloud.firestore {
     // PII isolated: customers CANNOT read/list other customers' orders or self-verify.
     // -------------------------------------------------------------------------
     match /pg_orders/{orderId} {
-      allow get: if isAdmin() || (
+      allow get: if isAdmin() || isStaffForAnyPage(['payment_gateway', 'dashboard'], false) || (
         isValidId(orderId) &&
         isSignedIn() &&
         existing().get('customerUid', '') == request.auth.uid
       );
-      allow list: if isAdmin() || (
+      allow list: if isAdmin() || isStaffForAnyPage(['payment_gateway', 'dashboard'], false) || (
         isSignedIn() &&
         resource.data.get('customerUid', '') == request.auth.uid
       );
@@ -824,6 +901,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
+          isStaffForPage('payment_gateway', true) ||
           (
             isSignedIn() &&
             existing().get('customerUid', '') == request.auth.uid &&
@@ -833,7 +911,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isAdmin() && isValidId(orderId);
+      allow delete: if (isAdmin() || isStaffForPage('payment_gateway', true)) && isValidId(orderId);
     }
 
     // -------------------------------------------------------------------------
@@ -842,18 +920,18 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     match /catalog_products/{productId} {
       allow get: if isValidId(productId) && (
-        existing().active == true || isAdmin()
+        existing().active == true || isAdmin() || isStaffForAnyPage(['medicine_catalog', 'dashboard'], false)
       );
       allow list: if (resource.data.businessSlug == 'ayurveez-connect' && resource.data.active == true) ||
-        isAdmin();
+        isAdmin() || isStaffForAnyPage(['medicine_catalog', 'dashboard'], false);
 
-      allow create: if isAdmin() &&
+      allow create: if (isAdmin() || isStaffForPage('medicine_catalog', true)) &&
         isValidId(productId) &&
         isValidCatalogProduct(incoming(), productId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
-      allow update: if isAdmin() &&
+      allow update: if (isAdmin() || isStaffForPage('medicine_catalog', true)) &&
         isValidId(productId) &&
         isValidCatalogProduct(incoming(), productId) &&
         incoming().productId == existing().productId &&
@@ -864,15 +942,15 @@ service cloud.firestore {
           'title', 'description', 'category', 'priceInr', 'active', 'updatedAt'
         ]);
 
-      allow delete: if isAdmin() && isValidId(productId);
+      allow delete: if (isAdmin() || isStaffForPage('medicine_catalog', true)) && isValidId(productId);
     }
 
     // -------------------------------------------------------------------------
     // Collection: /users/{uid} (PII isolated; no self-assigned admin)
     // -------------------------------------------------------------------------
     match /users/{uid} {
-      allow get: if isSignedIn() && isValidId(uid) && (isOwner(uid) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isSignedIn() && isValidId(uid) && (isOwner(uid) || isAdmin() || isStaffForAnyPage(['patients', 'all_doctors', 'pending_doctors', 'dashboard'], false));
+      allow list: if isAdmin() || isStaffForAnyPage(['patients', 'all_doctors', 'pending_doctors', 'dashboard'], false);
 
       allow create: if isVerified() &&
         isValidId(uid) &&
@@ -896,6 +974,11 @@ service cloud.firestore {
         (
           isAdmin() ||
           (
+            isStaffForPage('patients', true) &&
+            existing().role != 'admin' &&
+            incoming().role == existing().role
+          ) ||
+          (
             isOwner(uid) &&
             isNotBlocked(uid) &&
             incoming().role == existing().role &&
@@ -908,7 +991,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() || (isStaffForPage('patients', true) && existing().role != 'admin');
     }
 
     // -------------------------------------------------------------------------
@@ -918,11 +1001,13 @@ service cloud.firestore {
       allow get: if isValidId(doctorId) && (
         (existing().approvalStatus == 'approved' && existing().get('blocked', false) != true) ||
         isOwner(doctorId) ||
-        isAdmin()
+        isAdmin() ||
+        isStaffForAnyPage(['all_doctors', 'pending_doctors', 'medicine_orders', 'dashboard'], false)
       );
       allow list: if resource.data.approvalStatus == 'approved' ||
         (isSignedIn() && resource.data.doctorId == request.auth.uid) ||
-        isAdmin();
+        isAdmin() ||
+        isStaffForAnyPage(['all_doctors', 'pending_doctors', 'medicine_orders', 'dashboard'], false);
 
       allow create: if isVerified() &&
         isValidId(doctorId) &&
@@ -940,7 +1025,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (
-            isAdmin() &&
+            (isAdmin() || isStaffForAnyPage(['all_doctors', 'pending_doctors'], true)) &&
             isValidDoctorPublic(incoming(), doctorId) &&
             incoming().createdAt == existing().createdAt
           ) ||
@@ -956,7 +1041,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() || isStaffForAnyPage(['all_doctors', 'pending_doctors'], true);
 
       // -----------------------------------------------------------------------
       // Doctor Inventory Subcollections (Strictly scoped to doctor owner/admin)
@@ -1167,8 +1252,8 @@ service cloud.firestore {
     // Once payoutConsentGiven is saved as true, payout details, consent, and mobile are locked.
     // -------------------------------------------------------------------------
     match /doctor_private/{doctorId} {
-      allow get: if isSignedIn() && isValidId(doctorId) && (isOwner(doctorId) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isSignedIn() && isValidId(doctorId) && (isOwner(doctorId) || isAdmin() || isStaffForAnyPage(['all_doctors', 'pending_doctors'], false));
+      allow list: if isAdmin() || isStaffForAnyPage(['all_doctors', 'pending_doctors'], false);
 
       allow create: if isVerified() &&
         isValidId(doctorId) &&
@@ -1188,6 +1273,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
+          isStaffForAnyPage(['all_doctors', 'pending_doctors'], true) ||
           (
             isOwner(doctorId) &&
             isNotBlocked(doctorId) &&
@@ -1232,7 +1318,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() || isStaffForAnyPage(['all_doctors', 'pending_doctors'], true);
     }
 
     // -------------------------------------------------------------------------
@@ -1310,14 +1396,16 @@ service cloud.firestore {
         (existing().doctorId == request.auth.uid && isApprovedDoctor(request.auth.uid)) ||
         isDoctorTeamMemberWithPerm(existing().doctorId, 'queue') ||
         isDoctorTeamMemberWithPerm(existing().doctorId, 'patients_rx') ||
-        isAdmin()
+        isAdmin() ||
+        isStaffForAnyPage(['payment_gateway', 'patients', 'medicine_orders', 'all_doctors', 'pending_doctors', 'dashboard'], false)
       );
       allow list: if isSignedIn() && (
         resource.data.patientId == request.auth.uid ||
         (resource.data.doctorId == request.auth.uid && isApprovedDoctor(request.auth.uid)) ||
         isDoctorTeamMemberWithPerm(resource.data.doctorId, 'queue') ||
         isDoctorTeamMemberWithPerm(resource.data.doctorId, 'patients_rx') ||
-        isAdmin()
+        isAdmin() ||
+        isStaffForAnyPage(['payment_gateway', 'patients', 'medicine_orders', 'all_doctors', 'pending_doctors', 'dashboard'], false)
       );
 
       allow create: if isVerified() &&
@@ -1380,7 +1468,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (
-            isAdmin() &&
+            (isAdmin() || isStaffForPage('payment_gateway', true)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'payoutStatus', 'payoutAmount', 'payoutReference', 'payoutDate', 'updatedAt'
             ]) &&
@@ -1400,6 +1488,7 @@ service cloud.firestore {
                 incoming().lockId == existing().lockId &&
                 (
                   isAdmin() ||
+                  isStaffForPage('payment_gateway', true) ||
                   (
                     existing().doctorId == request.auth.uid &&
                     isApprovedDoctor(request.auth.uid) &&
@@ -1448,7 +1537,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isAdmin() || (
+      allow delete: if isAdmin() || isStaffForPage('payment_gateway', true) || (
         isVerified() &&
         isValidId(appointmentId) &&
         appointmentId.matches('^demo_[a-zA-Z0-9_-]+$') &&
@@ -1469,13 +1558,15 @@ service cloud.firestore {
         (existing().doctorId == request.auth.uid && isApprovedDoctor(request.auth.uid)) ||
         (existing().patientId == request.auth.uid && existing().status == 'approved') ||
         isDoctorTeamMemberWithPerm(existing().doctorId, 'patients_rx') ||
-        isAdmin()
+        isAdmin() ||
+        isStaffForAnyPage(['medicine_orders', 'patients', 'all_doctors', 'pending_doctors', 'dashboard'], false)
       );
       allow list: if isSignedIn() && (
         (resource.data.doctorId == request.auth.uid && isApprovedDoctor(request.auth.uid)) ||
         (resource.data.patientId == request.auth.uid && resource.data.status == 'approved') ||
         isDoctorTeamMemberWithPerm(resource.data.doctorId, 'patients_rx') ||
-        isAdmin()
+        isAdmin() ||
+        isStaffForAnyPage(['medicine_orders', 'patients', 'all_doctors', 'pending_doctors', 'dashboard'], false)
       );
 
       allow create: if isVerified() &&
@@ -1632,23 +1723,23 @@ service cloud.firestore {
     }
 
     match /medicine_orders/{orderId} {
-      allow get: if isAdmin() || (
+      allow get: if isAdmin() || isStaffForAnyPage(['medicine_orders', 'dashboard'], false) || (
         isSignedIn() &&
         isValidId(orderId) &&
         existing().get('patientId', '') == request.auth.uid
       );
-      allow list: if isAdmin() || (
+      allow list: if isAdmin() || isStaffForAnyPage(['medicine_orders', 'dashboard'], false) || (
         isSignedIn() &&
         resource.data.get('patientId', '') == request.auth.uid
       );
       allow create: if isVerified() &&
-        isAdmin() &&
+        (isAdmin() || isStaffForPage('medicine_orders', true)) &&
         isValidId(orderId) &&
         isValidMedicineOrder(incoming(), orderId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isVerified() &&
-        isAdmin() &&
+        (isAdmin() || isStaffForPage('medicine_orders', true)) &&
         isValidId(orderId) &&
         isValidMedicineOrder(incoming(), orderId) &&
         incoming().orderId == existing().orderId &&
@@ -1656,7 +1747,7 @@ service cloud.firestore {
         incoming().patientId == existing().patientId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time;
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() || isStaffForPage('medicine_orders', true);
     }
   }
 }

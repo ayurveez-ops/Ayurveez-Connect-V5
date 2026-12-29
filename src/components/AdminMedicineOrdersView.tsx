@@ -85,7 +85,7 @@ function normalizeOrderStatus(raw?: string): MedicineOrderStatus {
   return 'pending';
 }
 
-export const AdminMedicineOrdersView: React.FC = () => {
+export const AdminMedicineOrdersView: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) => {
   const [prescriptions, setPrescriptions] = useState<Prescription[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [doctors, setDoctors] = useState<DoctorPublic[]>([]);
@@ -106,7 +106,7 @@ export const AdminMedicineOrdersView: React.FC = () => {
       const [rxList, aptList, docList, orderList] = await Promise.all([
         listAllApprovedPrescriptionsForAdmin(),
         listAllAppointmentsForAdmin().catch(() => [] as Appointment[]),
-        listApprovedDoctors().catch(() => [] as DoctorPublic[]),
+        listApprovedDoctors({ includeHidden: true }).catch(() => [] as DoctorPublic[]),
         listMedicineOrdersForAdmin().catch((err) => {
           const msg = err instanceof Error ? err.message : String(err);
           if (msg.toLowerCase().includes('permission')) {
@@ -734,15 +734,21 @@ export const AdminMedicineOrdersView: React.FC = () => {
                     <MessageCircle className="w-4 h-4 text-[#D8B45F]" />
                     <span>{waLabel}</span>
                   </a>
-                  <button
-                    type="button"
-                    disabled={savingId === rx.prescriptionId}
-                    onClick={() => void handleSaveOrder(rx, apt)}
-                    className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-bold cursor-pointer disabled:opacity-50"
-                  >
-                    <Save className="w-3.5 h-3.5 text-[#D8B45F]" />
-                    <span>{savingId === rx.prescriptionId ? 'Saving...' : 'Save Order'}</span>
-                  </button>
+                  {readOnly ? (
+                    <span className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl border border-[#E4D9BE] bg-[#F2EBD9] text-[#4A645B] text-xs font-semibold">
+                      View only access
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={savingId === rx.prescriptionId}
+                      onClick={() => void handleSaveOrder(rx, apt)}
+                      className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      <Save className="w-3.5 h-3.5 text-[#D8B45F]" />
+                      <span>{savingId === rx.prescriptionId ? 'Saving...' : 'Save Order'}</span>
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
