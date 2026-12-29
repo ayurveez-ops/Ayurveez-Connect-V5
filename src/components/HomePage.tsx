@@ -11,7 +11,7 @@ import { getCopy } from '../lib/i18n';
 import { listApprovedDoctors } from '../lib/firestoreService';
 import type { DoctorPublic } from '../lib/types';
 import type { AppRoute } from './ShellHeader';
-import heroConsultationImg from '../assets/images/ayurveda_consultation_hero_1798555121793.jpg';
+import heroConsultationImg from '../assets/images/ayurveda_consultation_hero_1798556401600.jpg';
 
 interface HomePageProps {
   navigate: (next: AppRoute) => void;

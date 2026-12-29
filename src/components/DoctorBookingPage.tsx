@@ -33,6 +33,7 @@ import {
   formatConsultationModeLabel,
   formatDisplayDate,
   formatInr,
+  getEffectiveFollowUpFee,
   getFreeFollowUpExpiryIso,
   getMaxBookingIso,
   getScheduleForMode,
@@ -163,10 +164,13 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
   const [consentGiven, setConsentGiven] = useState(false);
   const [messageConsent, setMessageConsent] = useState(false);
 
-  // Free follow-up state (?followUpOf=<appointmentId>&mode=<mode>)
+  // Follow-up state (?followUpOf=<appointmentId>&mode=<mode>)
   const [followUpSourceApt, setFollowUpSourceApt] = useState<Appointment | null>(null);
   const [followUpExpiryIso, setFollowUpExpiryIso] = useState('');
-  const isFreeFollowUp = Boolean(followUpSourceApt);
+  const [followUpSuccessApt, setFollowUpSuccessApt] = useState<Appointment | null>(null);
+  const isFollowUpFlow = Boolean(followUpSourceApt);
+  const isPaidFollowUp = isFollowUpFlow && doctor?.followUpPolicy === 'paid';
+  const isFreeFollowUp = isFollowUpFlow && !isPaidFollowUp;
 
   // Payment step state
   const [step, setStep] = useState<'form' | 'payment'>('form');
@@ -578,24 +582,38 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
       );
       if (!src) return;
       const rx = rxs.find((r) => r.appointmentId === src.appointmentId) || null;
-      if (isEligibleForFreeFollowUp(src, rx)) {
+        if (isEligibleForFreeFollowUp(src, rx)) {
         setFollowUpSourceApt(src);
         setFollowUpExpiryIso(getFreeFollowUpExpiryIso(src, rx));
         const lockedMode: ConsultationMode = src.consultationMode || 'online';
         setConsultationMode(lockedMode);
-        if (src.onlineCallType) setOnlineCallType(src.onlineCallType);
+        if (src.onlineCallType === 'video' || src.onlineCallType === 'phone') {
+          setOnlineCallType(src.onlineCallType);
+        }
         setVisitType('follow_up');
         if (!patientName && src.patientName) setPatientName(src.patientName);
         if (!whatsappNumber && (src.whatsappNumber || src.patientMobile)) {
           setWhatsappNumber((src.whatsappNumber || src.patientMobile || '').replace(/\D/g, '').slice(-10));
         }
         if (!patientAge && src.patientAge) setPatientAge(String(src.patientAge));
+        if (src.patientGender) setPatientGender(src.patientGender);
+        if (src.symptoms) setSymptoms(src.symptoms);
+        setSymptomDuration(src.symptomDuration?.trim() || 'Follow-up');
+        if (src.medicalHistory) setMedicalHistory(src.medicalHistory);
       }
     });
     return () => {
       active = false;
     };
   }, [user, doctor]);
+
+  useEffect(() => {
+    if (!followUpSuccessApt) return;
+    const timer = window.setTimeout(() => {
+      navigate({ view: 'my_appointments' });
+    }, 2200);
+    return () => window.clearTimeout(timer);
+  }, [followUpSuccessApt, navigate]);
 
   const fetchQuoteAndProceed = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -607,7 +625,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
     }
 
     // Free follow-up skips payment completely & locks to previous consultation mode
-    if (followUpSourceApt) {
+    if (followUpSourceApt && isFreeFollowUp) {
       setQuoteLoading(true);
       setError(null);
       try {
@@ -617,7 +635,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
           ? modeClinics[selectedClinicIdx] || modeClinics[0] || null
           : null;
         const cleanWhatsapp = whatsappNumber.replace(/\D/g, '').slice(-10);
-        await bookFreeFollowUpAppointment({
+        const bookedApt = await bookFreeFollowUpAppointment({
           doctor,
           clinic,
           previousAppointment: followUpSourceApt,
@@ -628,13 +646,15 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
           whatsappNumber: cleanWhatsapp,
           patientAge: Number(patientAge),
           patientGender,
+          symptomDuration: symptomDuration.trim(),
           symptoms: symptoms.trim(),
           medicalHistory: medicalHistory.trim(),
           date: selectedDate,
           slot: selectedSlot,
         });
         clearCheckoutDraft();
-        navigate({ view: 'my_appointments' });
+        setFollowUpSuccessApt(bookedApt);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to book free follow-up right now.');
       } finally {
@@ -648,17 +668,27 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
     try {
       const videoFee = doctor.videoConsultationFee ?? doctor.consultationFee ?? 0;
       const phoneFee = doctor.phoneConsultationFee ?? doctor.consultationFee ?? 0;
+      const effectiveMode: ConsultationMode = followUpSourceApt
+        ? followUpSourceApt.consultationMode || 'online'
+        : consultationMode;
+      const effectiveCallType: OnlineCallType | undefined =
+        effectiveMode === 'online'
+          ? followUpSourceApt?.onlineCallType || onlineCallType
+          : undefined;
       const feeEstimate =
-        consultationMode === 'online'
-          ? onlineCallType === 'phone'
-            ? phoneFee
-            : videoFee
-          : (doctor.consultationFee ?? 0);
+        isPaidFollowUp && followUpSourceApt
+          ? getEffectiveFollowUpFee(doctor, effectiveMode, effectiveCallType)
+          : effectiveMode === 'online'
+            ? effectiveCallType === 'phone'
+              ? phoneFee
+              : videoFee
+            : (doctor.consultationFee ?? 0);
       const quote = await requestServerPaymentQuote({
         doctorId: doctor.doctorId,
         consultationFeeEstimate: feeEstimate,
-        consultationMode,
-        onlineCallType: consultationMode === 'online' ? onlineCallType : undefined,
+        consultationMode: effectiveMode,
+        onlineCallType: effectiveCallType,
+        followUpOfAppointmentId: followUpSourceApt?.appointmentId,
         date: selectedDate,
         slot: selectedSlot,
       });
@@ -706,7 +736,8 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
         patientWeightKg: parsedWeight && Number.isFinite(parsedWeight) ? parsedWeight : undefined,
         patientBmi: computedBmi ? computedBmi.value : undefined,
         patientGender,
-        visitType,
+        visitType: isFollowUpFlow ? 'follow_up' : visitType,
+        followUpOfAppointmentId: followUpSourceApt?.appointmentId,
         symptomDuration: symptomDuration.trim(),
         symptoms: symptoms.trim(),
         medicalHistory: medicalHistory.trim(),
@@ -910,8 +941,73 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
     'w-full px-4 py-3 rounded-xl bg-white border border-[#E4D9BE] text-base text-[#102A22] focus:outline-none focus:ring-2 focus:ring-[#C49A3B]/50 focus:border-[#0D3B2E]';
   const labelCls = 'block text-xs font-semibold uppercase tracking-wider text-[#355248] mb-1.5';
 
-  const videoFeeDisplay = doctor.videoConsultationFee ?? doctor.consultationFee ?? 0;
-  const phoneFeeDisplay = doctor.phoneConsultationFee ?? doctor.consultationFee ?? 0;
+  if (followUpSuccessApt) {
+    return (
+      <div className="max-w-xl mx-auto px-4 py-14">
+        <div className="rounded-2xl bg-[#FDFBF6] border border-[#1B6650]/40 p-8 text-center space-y-5 shadow-sm">
+          <div className="w-16 h-16 rounded-full bg-[#E3EFEA] border-2 border-[#1B6650]/40 flex items-center justify-center mx-auto">
+            <CheckCircle2 className="w-8 h-8 text-[#1B6650]" />
+          </div>
+          <div className="space-y-1.5">
+            <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#1B6650]">
+              Confirmed Immediately · ₹0 Due
+            </p>
+            <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#0D3B2E]">
+              Free Follow-up Booked!
+            </h1>
+            <p className="text-sm text-[#355248] leading-relaxed">
+              Your free follow-up consultation with <strong>{followUpSuccessApt.doctorName}</strong> is confirmed and added to your doctor&apos;s queue. Redirecting you to My Appointments...
+            </p>
+          </div>
+
+          <div className="p-4 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] text-sm text-[#2C4A3F] space-y-1.5 text-left">
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#E4D9BE]">
+              <span className="text-xs font-semibold uppercase tracking-wider text-[#9E7420]">
+                Booking ID
+              </span>
+              <span className="font-mono font-bold text-[#0D3B2E]">
+                {followUpSuccessApt.bookingId || followUpSuccessApt.appointmentId}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-[#4A645B]">Date &amp; Time</span>
+              <span className="tabular-nums font-semibold text-[#0D3B2E]">
+                {formatDisplayDate(followUpSuccessApt.date)} · {followUpSuccessApt.slot}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-[#4A645B]">Mode</span>
+              <span className="font-semibold text-[#1B6650]">
+                {formatConsultationModeLabel(followUpSuccessApt.consultationMode)}
+                {followUpSuccessApt.onlineCallType
+                  ? ` (${followUpSuccessApt.onlineCallType === 'phone' ? 'Phone Call' : 'Video Call'})`
+                  : ''}
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => navigate({ view: 'my_appointments' })}
+            className="w-full py-4 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-base font-semibold cursor-pointer"
+          >
+            Go to My Appointments Now
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const videoFeeDisplay = isPaidFollowUp
+    ? getEffectiveFollowUpFee(doctor, 'online', 'video')
+    : isFreeFollowUp
+      ? 0
+      : (doctor.videoConsultationFee ?? doctor.consultationFee ?? 0);
+  const phoneFeeDisplay = isPaidFollowUp
+    ? getEffectiveFollowUpFee(doctor, 'online', 'phone')
+    : isFreeFollowUp
+      ? 0
+      : (doctor.phoneConsultationFee ?? doctor.consultationFee ?? 0);
 
   return (
     <div
@@ -1249,16 +1345,16 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
               <select
                 id="consultation-mode-select"
                 value={consultationMode}
-                disabled={isFreeFollowUp}
+                disabled={isFollowUpFlow}
                 onChange={(e) => {
-                  if (isFreeFollowUp) return;
+                  if (isFollowUpFlow) return;
                   const nextMode = e.target.value as ConsultationMode;
                   setError(null);
                   setConsultationMode(nextMode);
                   setSelectedSlot('');
                 }}
                 className={`${inputCls} font-semibold text-[#0D3B2E] appearance-none pr-10 ${
-                  isFreeFollowUp ? 'opacity-75 cursor-not-allowed bg-[#E3EFEA]/40' : 'cursor-pointer'
+                  isFollowUpFlow ? 'opacity-75 cursor-not-allowed bg-[#E3EFEA]/40' : 'cursor-pointer'
                 }`}
               >
                 <option value="online">Online Consultation (Video / Phone call)</option>
@@ -1270,10 +1366,36 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
               <ChevronRight className="w-4 h-4 text-[#0D3B2E] rotate-90 pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2" />
             </div>
             {isFreeFollowUp && (
-              <div className="mt-2 p-3 rounded-xl bg-[#E3EFEA] border border-[#1B6650]/40 text-xs text-[#0D3B2E] font-medium">
-                <strong>Free Follow-up Consultation (₹0.00):</strong> Locked to your previous{' '}
-                <strong>{formatConsultationModeLabel(followUpSourceApt?.consultationMode)}</strong> mode
-                {followUpExpiryIso ? ` · Valid until ${formatDisplayDate(followUpExpiryIso)}` : ''}. No payment required!
+              <div className="mt-2 p-3 rounded-xl bg-[#E3EFEA] border border-[#1B6650]/40 text-xs text-[#0D3B2E] font-medium flex items-start gap-2">
+                <Lock className="w-3.5 h-3.5 text-[#1B6650] shrink-0 mt-0.5" />
+                <span>
+                  <strong>Free Follow-up Consultation (₹0.00):</strong> Locked to your previous{' '}
+                  <strong>{formatConsultationModeLabel(followUpSourceApt?.consultationMode)}</strong>
+                  {followUpSourceApt?.onlineCallType
+                    ? ` (${followUpSourceApt.onlineCallType === 'phone' ? 'Phone Call' : 'Video Call'})`
+                    : ''}{' '}
+                  mode and Follow-up Visit type
+                  {followUpExpiryIso ? ` · Valid until ${formatDisplayDate(followUpExpiryIso)}` : ''}. No payment required!
+                </span>
+              </div>
+            )}
+            {isPaidFollowUp && (
+              <div className="mt-2 p-3 rounded-xl bg-[#FDF4DF] border border-[#C49A3B]/50 text-xs text-[#5E440C] font-medium flex items-start gap-2">
+                <Lock className="w-3.5 h-3.5 text-[#9E7420] shrink-0 mt-0.5" />
+                <span>
+                  <strong>Follow-up Consultation:</strong> Locked to your previous{' '}
+                  <strong>{formatConsultationModeLabel(followUpSourceApt?.consultationMode)}</strong>
+                  {followUpSourceApt?.onlineCallType
+                    ? ` (${followUpSourceApt.onlineCallType === 'phone' ? 'Phone Call' : 'Video Call'})`
+                    : ''}{' '}
+                  mode
+                  {followUpExpiryIso ? ` · Within revisit window until ${formatDisplayDate(followUpExpiryIso)}` : ''}.
+                  Doctor&apos;s follow-up fee:{' '}
+                  <strong>
+                    ₹{getEffectiveFollowUpFee(doctor, followUpSourceApt?.consultationMode || 'online', followUpSourceApt?.onlineCallType || onlineCallType)}
+                  </strong>
+                  {doctor.followUpFeeMode === 'same' ? ' (same as regular fee).' : ' (discounted follow-up fee).'}
+                </span>
               </div>
             )}
             <p className="text-xs text-[#4A645B] mt-1.5 inline-flex items-center gap-1.5">
@@ -1299,16 +1421,27 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
           {/* Online Consultation Call Type Choice (Video vs Phone with doctor-set prices) */}
           {consultationMode === 'online' && (
             <div className="space-y-2">
-              <label className={labelCls}>Choose online consultation mode</label>
+              <label className={labelCls}>
+                Choose online consultation mode
+                {isFollowUpFlow && (
+                  <span className="ml-2 inline-flex items-center gap-1 text-[10px] text-[#9E7420] normal-case tracking-normal">
+                    <Lock className="w-3 h-3" /> Locked to previous visit
+                  </span>
+                )}
+              </label>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <button
                   type="button"
-                  onClick={() => setOnlineCallType('video')}
-                  className={`p-4 rounded-xl border text-left cursor-pointer transition-all flex items-center justify-between gap-3 ${
+                  disabled={isFollowUpFlow}
+                  onClick={() => {
+                    if (isFollowUpFlow) return;
+                    setOnlineCallType('video');
+                  }}
+                  className={`p-4 rounded-xl border text-left transition-all flex items-center justify-between gap-3 ${
                     onlineCallType === 'video'
                       ? 'bg-[#E3EFEA] border-[#0D3B2E] ring-1 ring-[#0D3B2E]/20'
                       : 'bg-white border-[#E4D9BE] hover:border-[#C49A3B]'
-                  }`}
+                  } ${isFollowUpFlow ? 'cursor-not-allowed opacity-75' : 'cursor-pointer'}`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div
@@ -1332,12 +1465,16 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
 
                 <button
                   type="button"
-                  onClick={() => setOnlineCallType('phone')}
-                  className={`p-4 rounded-xl border text-left cursor-pointer transition-all flex items-center justify-between gap-3 ${
+                  disabled={isFollowUpFlow}
+                  onClick={() => {
+                    if (isFollowUpFlow) return;
+                    setOnlineCallType('phone');
+                  }}
+                  className={`p-4 rounded-xl border text-left transition-all flex items-center justify-between gap-3 ${
                     onlineCallType === 'phone'
                       ? 'bg-[#E3EFEA] border-[#0D3B2E] ring-1 ring-[#0D3B2E]/20'
                       : 'bg-white border-[#E4D9BE] hover:border-[#C49A3B]'
-                  }`}
+                  } ${isFollowUpFlow ? 'cursor-not-allowed opacity-75' : 'cursor-pointer'}`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div
@@ -1788,7 +1925,14 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
 
           {/* Visit Type: New Registration vs Follow-up */}
           <div>
-            <label className={labelCls}>Visit type *</label>
+            <label className={labelCls}>
+              Visit type *
+              {isFollowUpFlow && (
+                <span className="ml-2 inline-flex items-center gap-1 text-[10px] text-[#9E7420] normal-case tracking-normal">
+                  <Lock className="w-3 h-3" /> Locked to Follow-up Visit
+                </span>
+              )}
+            </label>
             <div className="grid grid-cols-2 gap-3">
               {(
                 [
@@ -1801,12 +1945,16 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
                   <button
                     key={opt.id}
                     type="button"
-                    onClick={() => setVisitType(opt.id)}
-                    className={`p-3.5 rounded-xl border text-left cursor-pointer transition-colors ${
+                    disabled={isFollowUpFlow}
+                    onClick={() => {
+                      if (isFollowUpFlow) return;
+                      setVisitType(opt.id);
+                    }}
+                    className={`p-3.5 rounded-xl border text-left transition-colors ${
                       active
                         ? 'bg-[#E3EFEA] border-[#0D3B2E] ring-1 ring-[#0D3B2E]'
                         : 'bg-white border-[#E4D9BE] hover:border-[#0D3B2E]/60'
-                    }`}
+                    } ${isFollowUpFlow ? 'cursor-not-allowed opacity-75' : 'cursor-pointer'}`}
                   >
                     <div className="text-sm font-semibold text-[#0D3B2E]">{opt.label}</div>
                     <div className="text-[11px] text-[#5A736A] mt-0.5">{opt.desc}</div>
@@ -1911,7 +2059,9 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
               ? 'Please wait...'
               : isFreeFollowUp
                 ? 'Confirm Free Follow-up (₹0)'
-                : 'Continue to Payment'}
+                : isPaidFollowUp
+                  ? 'Continue to Follow-up Payment'
+                  : 'Continue to Payment'}
           </button>
         </form>
       )}

@@ -3,6 +3,7 @@ import { getAiSuggestion } from './aiSuggest.ts';
 import { sendPaymentStatusEmail, sendPrescriptionEmail, sendWelcomeEmail } from './email.ts';
 import {
   fetchPublicFirestoreDoc,
+  getFirebaseConfig,
   isDecodedAdmin,
   parseFirestoreNumber,
   parseFirestoreString,
@@ -605,6 +606,50 @@ export async function handlePaymentQuote(req: ApiRequest, res: ApiResponse): Pro
     } else if (onlineCallType === 'phone' && phoneFee !== null && phoneFee >= 0 && phoneFee <= 50000) {
       selectedFee = phoneFee;
     }
+
+    const followUpOfAppointmentId =
+      typeof body.followUpOfAppointmentId === 'string' ? body.followUpOfAppointmentId.trim() : '';
+    const followUpPolicy = parseFirestoreString(doctorFields.followUpPolicy) || 'free';
+    const followUpFeeMode = parseFirestoreString(doctorFields.followUpFeeMode) || 'same';
+    const followUpFee = parseFirestoreNumber(doctorFields.followUpFee);
+    if (
+      followUpOfAppointmentId &&
+      /^[a-zA-Z0-9_-]{1,128}$/.test(followUpOfAppointmentId) &&
+      followUpPolicy === 'paid' &&
+      followUpFeeMode === 'custom' &&
+      followUpFee !== null &&
+      followUpFee >= 0 &&
+      selectedFee !== null &&
+      followUpFee <= selectedFee
+    ) {
+      const authHeader = getHeader(req, 'authorization');
+      const cfg = getFirebaseConfig();
+      if (authHeader.startsWith('Bearer ') && cfg.projectId && cfg.firestoreDatabaseId) {
+        const aptUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+          cfg.projectId
+        )}/databases/${encodeURIComponent(
+          cfg.firestoreDatabaseId
+        )}/documents/appointments/${encodeURIComponent(followUpOfAppointmentId)}`;
+        const aptRes = await fetch(aptUrl, {
+          method: 'GET',
+          headers: { Authorization: authHeader },
+        }).catch(() => null);
+        if (aptRes && aptRes.ok) {
+          const aptJson = (await aptRes.json().catch(() => ({}))) as {
+            fields?: Record<string, unknown>;
+          };
+          const f = aptJson.fields || {};
+          if (
+            parseFirestoreString(f.patientId) === decoded.uid &&
+            parseFirestoreString(f.doctorId) === doctorId &&
+            parseFirestoreString(f.status) === 'done'
+          ) {
+            selectedFee = followUpFee;
+          }
+        }
+      }
+    }
+
     const consultationFee =
       selectedFee !== null && selectedFee >= 0 && selectedFee <= 50000
         ? Math.round(selectedFee * 100) / 100

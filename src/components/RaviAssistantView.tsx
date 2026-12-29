@@ -2471,7 +2471,7 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                   </option>
                 ))}
               </datalist>
-              {!medicsResult && !diseaseInput.trim() && (
+              {!medicsResult && (
                 <select
                   value={selectedPresetId}
                   onChange={(e) => handleSelectPreset(e.target.value)}

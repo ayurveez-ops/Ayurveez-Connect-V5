@@ -125,7 +125,9 @@ service cloud.firestore {
           'specialization', 'bio', 'consultationFee', 'videoConsultationFee', 'phoneConsultationFee', 'clinics',
           'runsPanchkarmaClinic', 'panchkarmaClinicSameAsMain', 'panchkarmaClinic',
           'availableDays', 'timeSlots', 'scheduleByMode', 'preferredLanguage', 'languages',
-          'approvalStatus', 'medicineFulfillmentMode', 'publicWhatsappNumber', 'rejectionReason', 'blocked', 'blockedReason', 'createdAt', 'updatedAt'
+          'approvalStatus', 'medicineFulfillmentMode', 'publicWhatsappNumber',
+          'followUpPolicy', 'followUpFeeMode', 'followUpFee',
+          'rejectionReason', 'blocked', 'blockedReason', 'createdAt', 'updatedAt'
         ]) &&
         data.doctorId is string && data.doctorId == doctorId &&
         isValidSlug(data.slug) &&
@@ -155,6 +157,9 @@ service cloud.firestore {
         data.approvalStatus in ['pending', 'approved', 'rejected', 'locked'] &&
         (!('medicineFulfillmentMode' in data) || data.medicineFulfillmentMode in ['ayurveez', 'self']) &&
         isOptString(data, 'publicWhatsappNumber', 25) &&
+        (!('followUpPolicy' in data) || data.followUpPolicy in ['free', 'paid']) &&
+        (!('followUpFeeMode' in data) || data.followUpFeeMode in ['same', 'custom']) &&
+        (!('followUpFee' in data) || (data.followUpFee is number && data.followUpFee >= 0 && data.followUpFee <= 50000)) &&
         isOptString(data, 'rejectionReason', 400) &&
         (!('blocked' in data) || data.blocked is bool) &&
         isOptString(data, 'blockedReason', 400) &&
@@ -170,7 +175,8 @@ service cloud.firestore {
           'runsPanchkarmaClinic', 'panchkarmaClinicSameAsMain', 'panchkarmaClinic',
           'availableDays', 'timeSlots',
           'scheduleByMode', 'preferredLanguage', 'languages',
-          'medicineFulfillmentMode', 'publicWhatsappNumber', 'updatedAt'
+          'medicineFulfillmentMode', 'publicWhatsappNumber',
+          'followUpPolicy', 'followUpFeeMode', 'followUpFee', 'updatedAt'
         ]) &&
         (!changed.hasAny(['photoURL']) || isOptString(inData, 'photoURL', 200000)) &&
         (!changed.hasAny(['specialization']) || isOptString(inData, 'specialization', 160)) &&
@@ -188,7 +194,10 @@ service cloud.firestore {
         (!changed.hasAny(['preferredLanguage']) || isOptString(inData, 'preferredLanguage', 60)) &&
         (!changed.hasAny(['languages']) || (inData.languages is list && inData.languages.size() <= 6 && (inData.languages.size() == 0 || inData.languages[0] is string))) &&
         (!changed.hasAny(['medicineFulfillmentMode']) || (!('medicineFulfillmentMode' in inData) || inData.medicineFulfillmentMode in ['ayurveez', 'self'])) &&
-        (!changed.hasAny(['publicWhatsappNumber']) || isOptString(inData, 'publicWhatsappNumber', 25));
+        (!changed.hasAny(['publicWhatsappNumber']) || isOptString(inData, 'publicWhatsappNumber', 25)) &&
+        (!changed.hasAny(['followUpPolicy']) || (!('followUpPolicy' in inData) || inData.followUpPolicy in ['free', 'paid'])) &&
+        (!changed.hasAny(['followUpFeeMode']) || (!('followUpFeeMode' in inData) || inData.followUpFeeMode in ['same', 'custom'])) &&
+        (!changed.hasAny(['followUpFee']) || (!('followUpFee' in inData) || (inData.followUpFee is number && inData.followUpFee >= 0 && inData.followUpFee <= 50000)));
     }
 
     function isValidDoctorPrivate(data, doctorId) {
@@ -1346,11 +1355,15 @@ service cloud.firestore {
           (
             incoming().get('isFreeFollowUp', false) == true &&
             incoming().followUpOfAppointmentId is string &&
+            isValidId(incoming().followUpOfAppointmentId) &&
             exists(/databases/$(database)/documents/appointments/$(incoming().followUpOfAppointmentId)) &&
-            get(/databases/$(database)/documents/appointments/$(incoming().followUpOfAppointmentId)).data.patientId == request.auth.uid &&
-            get(/databases/$(database)/documents/appointments/$(incoming().followUpOfAppointmentId)).data.doctorId == incoming().doctorId &&
-            get(/databases/$(database)/documents/appointments/$(incoming().followUpOfAppointmentId)).data.status == 'done' &&
-            get(/databases/$(database)/documents/appointments/$(incoming().followUpOfAppointmentId)).data.consultationMode == incoming().consultationMode &&
+            get(/databases/$(database)/documents/appointments/$(incoming().followUpOfAppointmentId)).data.get('patientId', '') == request.auth.uid &&
+            get(/databases/$(database)/documents/appointments/$(incoming().followUpOfAppointmentId)).data.get('doctorId', '') == incoming().doctorId &&
+            get(/databases/$(database)/documents/appointments/$(incoming().followUpOfAppointmentId)).data.get('status', '') == 'done' &&
+            get(/databases/$(database)/documents/appointments/$(incoming().followUpOfAppointmentId)).data.get('consultationMode', 'online') == incoming().get('consultationMode', 'online') &&
+            get(/databases/$(database)/documents/doctors/$(incoming().doctorId)).data.approvalStatus == 'approved' &&
+            get(/databases/$(database)/documents/doctors/$(incoming().doctorId)).data.get('blocked', false) != true &&
+            get(/databases/$(database)/documents/doctors/$(incoming().doctorId)).data.get('followUpPolicy', 'free') == 'free' &&
             existsAfter(/databases/$(database)/documents/slot_locks/$(incoming().lockId)) &&
             incoming().status == 'confirmed' &&
             incoming().paymentStatus == 'verified' &&
@@ -1414,6 +1427,16 @@ service cloud.firestore {
               (
                 existing().patientId == request.auth.uid &&
                 isNotBlocked(request.auth.uid) &&
+                existing().status in ['payment_pending', 'confirmed', 'booked', 'waiting'] &&
+                incoming().status == existing().status &&
+                existsAfter(/databases/$(database)/documents/slot_locks/$(incoming().lockId)) &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'date', 'slot', 'lockId', 'rescheduledFrom', 'updatedAt'
+                ])
+              ) ||
+              (
+                existing().doctorId == request.auth.uid &&
+                isApprovedDoctor(request.auth.uid) &&
                 existing().status in ['payment_pending', 'confirmed', 'booked', 'waiting'] &&
                 incoming().status == existing().status &&
                 existsAfter(/databases/$(database)/documents/slot_locks/$(incoming().lockId)) &&

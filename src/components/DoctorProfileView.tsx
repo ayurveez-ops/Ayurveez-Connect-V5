@@ -22,6 +22,7 @@ import {
   Edit3,
   MapPin,
   Phone,
+  Pill,
   User,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
@@ -152,9 +153,9 @@ export const DoctorProfileView: React.FC = () => {
   const { user, profile, doctorProfile, refreshProfile } = useAuth();
   const [priv, setPriv] = useState<DoctorPrivate | null>(null);
   const [loadingPriv, setLoadingPriv] = useState(true);
-  const [activeSection, setActiveSection] = useState<'personal' | 'clinics' | 'payout' | 'slots'>(
-    'personal'
-  );
+  const [activeSection, setActiveSection] = useState<
+    'personal' | 'clinics' | 'followup' | 'medicine' | 'payout' | 'slots'
+  >('personal');
 
   // Basic Profile (read-only by default, opened via Edit button)
   const [editingProfile, setEditingProfile] = useState(false);
@@ -173,6 +174,19 @@ export const DoctorProfileView: React.FC = () => {
   const [publicWhatsappNumber, setPublicWhatsappNumber] = useState<string>(
     doctorProfile?.publicWhatsappNumber || ''
   );
+  const [medicineBaseline, setMedicineBaseline] = useState('');
+  const [savingMedicine, setSavingMedicine] = useState(false);
+  const [followUpPolicy, setFollowUpPolicy] = useState<'free' | 'paid'>(
+    doctorProfile?.followUpPolicy === 'paid' ? 'paid' : 'free'
+  );
+  const [followUpFeeMode, setFollowUpFeeMode] = useState<'same' | 'custom'>(
+    doctorProfile?.followUpFeeMode === 'same' ? 'same' : 'custom'
+  );
+  const [followUpFee, setFollowUpFee] = useState<string>(
+    doctorProfile?.followUpFee !== undefined ? String(doctorProfile.followUpFee) : ''
+  );
+  const [followUpBaseline, setFollowUpBaseline] = useState('');
+  const [savingFollowUp, setSavingFollowUp] = useState(false);
   const [profileBaseline, setProfileBaseline] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
 
@@ -273,14 +287,25 @@ export const DoctorProfileView: React.FC = () => {
     const initPubWa = (doctorProfile.publicWhatsappNumber || '').replace(/\D/g, '').slice(-10);
     setMedicineFulfillmentMode(initFulfill);
     setPublicWhatsappNumber(initPubWa);
+    setMedicineBaseline(JSON.stringify({ mf: initFulfill, pwa: initPubWa }));
+    const initFuPolicy: 'free' | 'paid' =
+      doctorProfile.followUpPolicy === 'paid' ? 'paid' : 'free';
+    const initFuMode: 'same' | 'custom' =
+      doctorProfile.followUpFeeMode === 'same' ? 'same' : 'custom';
+    const initFuFee =
+      doctorProfile.followUpFee !== undefined ? String(doctorProfile.followUpFee) : '';
+    setFollowUpPolicy(initFuPolicy);
+    setFollowUpFeeMode(initFuMode);
+    setFollowUpFee(initFuFee);
+    setFollowUpBaseline(
+      JSON.stringify({ p: initFuPolicy, m: initFuMode, f: initFuFee.trim() })
+    );
     setProfileBaseline(
       JSON.stringify({
         l: initLangOpt,
         c: initCustomLang,
         b: (doctorProfile.bio || '').trim(),
         s: (doctorProfile.specialization || '').trim(),
-        mf: initFulfill,
-        pwa: initPubWa,
       })
     );
 
@@ -364,12 +389,31 @@ export const DoctorProfileView: React.FC = () => {
         c: selectedLangOption === 'Other' ? customLanguage.trim() : '',
         b: bio.trim(),
         s: specialization.trim(),
+      }),
+    [selectedLangOption, customLanguage, bio, specialization]
+  );
+  const isProfileDirty = profileBaseline !== '' && currentProfileSnap !== profileBaseline;
+
+  const currentMedicineSnap = useMemo(
+    () =>
+      JSON.stringify({
         mf: medicineFulfillmentMode,
         pwa: publicWhatsappNumber.replace(/\D/g, '').slice(-10),
       }),
-    [selectedLangOption, customLanguage, bio, specialization, medicineFulfillmentMode, publicWhatsappNumber]
+    [medicineFulfillmentMode, publicWhatsappNumber]
   );
-  const isProfileDirty = profileBaseline !== '' && currentProfileSnap !== profileBaseline;
+  const isMedicineDirty = medicineBaseline !== '' && currentMedicineSnap !== medicineBaseline;
+
+  const currentFollowUpSnap = useMemo(
+    () =>
+      JSON.stringify({
+        p: followUpPolicy,
+        m: followUpFeeMode,
+        f: followUpFee.trim(),
+      }),
+    [followUpPolicy, followUpFeeMode, followUpFee]
+  );
+  const isFollowUpDirty = followUpBaseline !== '' && currentFollowUpSnap !== followUpBaseline;
 
   const currentPayoutSnap = useMemo(
     () =>
@@ -502,8 +546,6 @@ export const DoctorProfileView: React.FC = () => {
           bio: string;
           specialization: string;
           languages: string[];
-          medicineFulfillmentMode: 'ayurveez' | 'self';
-          publicWhatsappNumber: string;
         } = {
           preferredLanguage: prefLang,
           bio: bio.trim(),
@@ -511,11 +553,6 @@ export const DoctorProfileView: React.FC = () => {
           languages: Array.from(
             new Set([prefLang, ...(doctorProfile.languages || []).filter(Boolean)])
           ).slice(0, 6),
-          medicineFulfillmentMode,
-          publicWhatsappNumber:
-            medicineFulfillmentMode === 'self'
-              ? (publicWhatsappNumber || priv?.whatsappNumber || priv?.mobile || '').replace(/\D/g, '').slice(-10)
-              : '',
         };
         if (photoURL && photoURL !== (doctorProfile.photoURL || '')) {
           docPayload.photoURL = photoURL;
@@ -530,6 +567,110 @@ export const DoctorProfileView: React.FC = () => {
       setError(err instanceof Error ? err.message : 'Could not save profile details.');
     } finally {
       setSavingProfile(false);
+    }
+  };
+
+  const handleSaveMedicineSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!doctorProfile) return;
+    const effectiveDocWa = (
+      publicWhatsappNumber ||
+      priv?.whatsappNumber ||
+      priv?.mobile ||
+      ''
+    )
+      .replace(/\D/g, '')
+      .slice(-10);
+    if (medicineFulfillmentMode === 'self' && effectiveDocWa.length !== 10) {
+      setError('Please enter a valid 10-digit WhatsApp number for clinic medicine orders.');
+      return;
+    }
+    setSavingMedicine(true);
+    setError(null);
+    try {
+      await updateDoctorScheduleAndClinics(doctorProfile.doctorId, {
+        medicineFulfillmentMode,
+        publicWhatsappNumber: medicineFulfillmentMode === 'self' ? effectiveDocWa : '',
+      });
+      if (medicineFulfillmentMode === 'self') {
+        setPublicWhatsappNumber(effectiveDocWa);
+      }
+      setMedicineBaseline(
+        JSON.stringify({
+          mf: medicineFulfillmentMode,
+          pwa: medicineFulfillmentMode === 'self' ? effectiveDocWa : publicWhatsappNumber.replace(/\D/g, '').slice(-10),
+        })
+      );
+      await refreshProfile();
+      showNotice(
+        medicineFulfillmentMode === 'self'
+          ? 'Medicine management updated: Patients will order directly from your clinic WhatsApp.'
+          : 'Medicine management updated: Orders will be managed via Ayurveez Desk.'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save medicine management setting.');
+    } finally {
+      setSavingMedicine(false);
+    }
+  };
+
+  const maxRegularFee = useMemo(() => {
+    const fees = [
+      Number(consultationFee || doctorProfile?.consultationFee || 0),
+      Number(videoConsultationFee || doctorProfile?.videoConsultationFee || 0),
+      Number(phoneConsultationFee || doctorProfile?.phoneConsultationFee || 0),
+    ].filter((n) => Number.isFinite(n) && n > 0);
+    return fees.length > 0 ? Math.max(...fees) : 50000;
+  }, [consultationFee, videoConsultationFee, phoneConsultationFee, doctorProfile]);
+
+  const handleSaveFollowUpPolicy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!doctorProfile) return;
+    let savedFee = 0;
+    if (followUpPolicy === 'paid' && followUpFeeMode === 'custom') {
+      const parsed = Number(followUpFee);
+      if (!followUpFee.trim() || !Number.isFinite(parsed) || parsed <= 0) {
+        setError('Please enter a valid follow-up fee amount greater than ₹0.');
+        return;
+      }
+      if (parsed > maxRegularFee) {
+        setError(
+          `Custom follow-up fee cannot exceed your regular consultation fee (₹${maxRegularFee}). Choose "Same as regular fee" or enter a lower amount.`
+        );
+        return;
+      }
+      savedFee = Math.round(parsed);
+    }
+    setSavingFollowUp(true);
+    setError(null);
+    try {
+      await updateDoctorScheduleAndClinics(doctorProfile.doctorId, {
+        followUpPolicy,
+        followUpFeeMode: followUpPolicy === 'paid' ? followUpFeeMode : 'same',
+        followUpFee: followUpPolicy === 'paid' && followUpFeeMode === 'custom' ? savedFee : 0,
+      });
+      const nextFeeStr =
+        followUpPolicy === 'paid' && followUpFeeMode === 'custom' ? String(savedFee) : '';
+      setFollowUpFee(nextFeeStr);
+      setFollowUpBaseline(
+        JSON.stringify({
+          p: followUpPolicy,
+          m: followUpPolicy === 'paid' ? followUpFeeMode : 'same',
+          f: nextFeeStr,
+        })
+      );
+      await refreshProfile();
+      showNotice(
+        followUpPolicy === 'free'
+          ? 'Follow-up policy saved: Eligible follow-ups within your suggested duration are Free (₹0).'
+          : followUpFeeMode === 'same'
+            ? 'Follow-up policy saved: Follow-ups are charged the same as your regular consultation fee.'
+            : `Follow-up policy saved: Follow-ups are charged ₹${savedFee} (lower than regular fee).`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save follow-up policy.');
+    } finally {
+      setSavingFollowUp(false);
     }
   };
 
@@ -788,12 +929,14 @@ export const DoctorProfileView: React.FC = () => {
   const showClinicsBaselineHint = clinicsBaseline === '';
 
   const sectionNavItems: Array<{
-    id: 'personal' | 'clinics' | 'payout' | 'slots';
+    id: 'personal' | 'clinics' | 'followup' | 'medicine' | 'payout' | 'slots';
     label: string;
     icon: React.ReactNode;
     hidden?: boolean;
   }> = [
     { id: 'personal', label: 'Personal & Language Details', icon: <User className="w-4 h-4 shrink-0" /> },
+    { id: 'followup', label: 'Follow-up Policy', icon: <CalendarDays className="w-4 h-4 shrink-0" />, hidden: !doctorProfile },
+    { id: 'medicine', label: 'Medicine Management', icon: <Pill className="w-4 h-4 shrink-0" />, hidden: !doctorProfile },
     { id: 'clinics', label: 'My Clinics', icon: <Building2 className="w-4 h-4 shrink-0" />, hidden: !doctorProfile },
     { id: 'payout', label: 'Payout Account Details', icon: <Landmark className="w-4 h-4 shrink-0" /> },
     { id: 'slots', label: 'Available Slots', icon: <Clock className="w-4 h-4 shrink-0" />, hidden: !doctorProfile },
@@ -957,6 +1100,30 @@ export const DoctorProfileView: React.FC = () => {
               </p>
               <p className="text-[#102A22] mt-0.5">{priv?.homeAddress || '—'}</p>
             </div>
+            {doctorProfile && (
+              <div className="sm:col-span-2 p-3.5 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#5A736A]">
+                    Medicine Delivery &amp; Management
+                  </p>
+                  <p className="font-semibold text-[#0D3B2E] mt-0.5">
+                    {medicineFulfillmentMode === 'self'
+                      ? `By Myself (Doctor Clinic)${publicWhatsappNumber ? ` · WhatsApp +91 ${publicWhatsappNumber}` : ''}`
+                      : `Via Ayurveez Desk · WhatsApp +91 ${AYURVEEZ_SUPPORT_WHATSAPP}`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSection('medicine');
+                    setError(null);
+                  }}
+                  className="px-3.5 py-2 rounded-xl border border-[#0D3B2E] text-[#0D3B2E] hover:bg-[#0D3B2E]/5 text-xs font-semibold cursor-pointer"
+                >
+                  Change Setting
+                </button>
+              </div>
+            )}
             <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 pt-1">
               <p className="text-xs text-[#5A736A] inline-flex items-center gap-1.5">
                 <Lock className="w-3.5 h-3.5 text-[#9E7420]" />
@@ -1074,65 +1241,6 @@ export const DoctorProfileView: React.FC = () => {
               </div>
             </div>
 
-            <div className="p-4 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] space-y-3">
-              <div>
-                <label className={labelCls}>Medicine Delivery &amp; Management</label>
-                <p className="text-[11px] text-[#4A645B]">
-                  Choose who handles ordering, billing, and dispatch of prescribed medicines for your patients.
-                </p>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setMedicineFulfillmentMode('ayurveez')}
-                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                    medicineFulfillmentMode === 'ayurveez'
-                      ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E]'
-                      : 'bg-white text-[#0D3B2E] border-[#E4D9BE] hover:bg-[#E3EFEA]/50'
-                  }`}
-                >
-                  <div className="text-xs font-bold">Via Ayurveez Desk</div>
-                  <div className={`text-[11px] mt-0.5 ${medicineFulfillmentMode === 'ayurveez' ? 'text-[#C8DBD3]' : 'text-[#4A645B]'}`}>
-                    Orders route to Ayurveez WhatsApp (+91 {AYURVEEZ_SUPPORT_WHATSAPP}).
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMedicineFulfillmentMode('self');
-                    if (!publicWhatsappNumber) {
-                      const fallback = (priv?.whatsappNumber || priv?.mobile || '').replace(/\D/g, '').slice(-10);
-                      if (fallback) setPublicWhatsappNumber(fallback);
-                    }
-                  }}
-                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                    medicineFulfillmentMode === 'self'
-                      ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E]'
-                      : 'bg-white text-[#0D3B2E] border-[#E4D9BE] hover:bg-[#E3EFEA]/50'
-                  }`}
-                >
-                  <div className="text-xs font-bold">By Myself (Doctor Clinic)</div>
-                  <div className={`text-[11px] mt-0.5 ${medicineFulfillmentMode === 'self' ? 'text-[#C8DBD3]' : 'text-[#4A645B]'}`}>
-                    Patients message your WhatsApp directly to order medicines.
-                  </div>
-                </button>
-              </div>
-              {medicineFulfillmentMode === 'self' && (
-                <div>
-                  <label className={labelCls}>Doctor WhatsApp Number for Medicine Orders (10 digits)</label>
-                  <input
-                    type="tel"
-                    inputMode="numeric"
-                    maxLength={10}
-                    value={publicWhatsappNumber}
-                    onChange={(e) => setPublicWhatsappNumber(e.target.value.replace(/\D/g, '').slice(0, 10))}
-                    placeholder="e.g. 9876543210"
-                    className={`${inputCls} tabular-nums`}
-                  />
-                </div>
-              )}
-            </div>
-
             <button
               type="submit"
               disabled={savingProfile || !isProfileDirty}
@@ -1144,6 +1252,276 @@ export const DoctorProfileView: React.FC = () => {
           </form>
         )}
       </section>
+          )}
+
+          {/* Dedicated Medicine Management Section */}
+          {activeSection === 'medicine' && doctorProfile && (
+            <section className="rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] p-5 sm:p-7 space-y-5">
+              <div className="pb-2 border-b border-[#E4D9BE] space-y-1">
+                <h2 className="font-display text-2xl font-semibold text-[#0D3B2E] flex items-center gap-2">
+                  <Pill className="w-5 h-5 text-[#9E7420]" />
+                  <span>Medicine Management</span>
+                </h2>
+                <p className="text-xs sm:text-sm text-[#4A645B]">
+                  Choose whether patient medicine ordering, quoting, and delivery are handled by Ayurveez or directly by your clinic.
+                </p>
+              </div>
+
+              <form onSubmit={handleSaveMedicineSettings} className="space-y-5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <button
+                    type="button"
+                    onClick={() => setMedicineFulfillmentMode('ayurveez')}
+                    className={`p-4 sm:p-5 rounded-2xl border-2 text-left transition-all cursor-pointer space-y-1.5 ${
+                      medicineFulfillmentMode === 'ayurveez'
+                        ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E] shadow-sm'
+                        : 'bg-white text-[#0D3B2E] border-[#E4D9BE] hover:bg-[#E3EFEA]/50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm sm:text-base font-bold">Via Ayurveez Desk</span>
+                      {medicineFulfillmentMode === 'ayurveez' && (
+                        <CheckCircle2 className="w-5 h-5 text-[#D8B45F] shrink-0" />
+                      )}
+                    </div>
+                    <p
+                      className={`text-xs leading-relaxed ${
+                        medicineFulfillmentMode === 'ayurveez' ? 'text-[#C8DBD3]' : 'text-[#4A645B]'
+                      }`}
+                    >
+                      Ayurveez handles medicine quoting, discounted payment links, packaging, and courier tracking via WhatsApp (+91 {AYURVEEZ_SUPPORT_WHATSAPP}).
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMedicineFulfillmentMode('self');
+                      if (!publicWhatsappNumber) {
+                        const fallback = (priv?.whatsappNumber || priv?.mobile || '')
+                          .replace(/\D/g, '')
+                          .slice(-10);
+                        if (fallback) setPublicWhatsappNumber(fallback);
+                      }
+                    }}
+                    className={`p-4 sm:p-5 rounded-2xl border-2 text-left transition-all cursor-pointer space-y-1.5 ${
+                      medicineFulfillmentMode === 'self'
+                        ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E] shadow-sm'
+                        : 'bg-white text-[#0D3B2E] border-[#E4D9BE] hover:bg-[#E3EFEA]/50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm sm:text-base font-bold">By Myself (Doctor Clinic)</span>
+                      {medicineFulfillmentMode === 'self' && (
+                        <CheckCircle2 className="w-5 h-5 text-[#D8B45F] shrink-0" />
+                      )}
+                    </div>
+                    <p
+                      className={`text-xs leading-relaxed ${
+                        medicineFulfillmentMode === 'self' ? 'text-[#C8DBD3]' : 'text-[#4A645B]'
+                      }`}
+                    >
+                      Patients message your clinic WhatsApp directly with a prefilled medicine list to confirm cost and delivery. Admin panel marks orders as &ldquo;Managed by doctor themself&rdquo;.
+                    </p>
+                  </button>
+                </div>
+
+                {medicineFulfillmentMode === 'self' && (
+                  <div className="p-4 rounded-xl bg-[#FAF6EE] border border-[#C49A3B]/50 space-y-2">
+                    <label className={labelCls}>
+                      Doctor WhatsApp Number for Medicine Orders (10 digits) *
+                    </label>
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      value={publicWhatsappNumber}
+                      onChange={(e) =>
+                        setPublicWhatsappNumber(e.target.value.replace(/\D/g, '').slice(0, 10))
+                      }
+                      placeholder="e.g. 9876543210"
+                      className={`${inputCls} tabular-nums`}
+                      required
+                    />
+                    <p className="text-[11px] text-[#4A645B]">
+                      This number is used in the prefilled WhatsApp order link shared with your patients on both the treatment page and the patient Medications portal.
+                    </p>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <p className="text-xs text-[#4A645B]">
+                    Current active mode:{' '}
+                    <strong className="text-[#0D3B2E]">
+                      {doctorProfile.medicineFulfillmentMode === 'self'
+                        ? `By Myself (${doctorProfile.publicWhatsappNumber ? `+91 ${doctorProfile.publicWhatsappNumber}` : 'No WhatsApp set'})`
+                        : 'Via Ayurveez Desk'}
+                    </strong>
+                  </p>
+                  <button
+                    type="submit"
+                    disabled={savingMedicine || !isMedicineDirty}
+                    className={saveBtnCls}
+                  >
+                    <Save className="w-4 h-4 text-[#D8B45F]" />
+                    <span>{savingMedicine ? 'Saving...' : 'Save Medicine Setting'}</span>
+                  </button>
+                </div>
+              </form>
+            </section>
+          )}
+
+          {/* Dedicated Follow-up Policy Section */}
+          {activeSection === 'followup' && doctorProfile && (
+            <section className="rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] p-5 sm:p-7 space-y-5">
+              <div className="pb-3 border-b border-[#E4D9BE]">
+                <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#0D3B2E]">
+                  Follow-up Consultation Policy
+                </h2>
+                <p className="text-xs sm:text-sm text-[#4A645B] mt-1">
+                  Choose whether follow-up visits within your prescribed revisit duration are free or charged (same fee or a lower follow-up amount).
+                </p>
+              </div>
+
+              <form onSubmit={(e) => void handleSaveFollowUpPolicy(e)} className="space-y-5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <button
+                    type="button"
+                    onClick={() => setFollowUpPolicy('free')}
+                    className={`p-4 sm:p-5 rounded-xl border text-left transition-all cursor-pointer space-y-1.5 ${
+                      followUpPolicy === 'free'
+                        ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E] shadow-sm'
+                        : 'bg-white text-[#0D3B2E] border-[#E4D9BE] hover:bg-[#E3EFEA]/50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm sm:text-base font-bold">Free Follow-up (₹0)</span>
+                      {followUpPolicy === 'free' && (
+                        <CheckCircle2 className="w-5 h-5 text-[#D8B45F] shrink-0" />
+                      )}
+                    </div>
+                    <p
+                      className={`text-xs leading-relaxed ${
+                        followUpPolicy === 'free' ? 'text-[#C8DBD3]' : 'text-[#4A645B]'
+                      }`}
+                    >
+                      Patients booking within your suggested follow-up window pay ₹0 and are confirmed instantly in the same consultation mode.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setFollowUpPolicy('paid')}
+                    className={`p-4 sm:p-5 rounded-xl border text-left transition-all cursor-pointer space-y-1.5 ${
+                      followUpPolicy === 'paid'
+                        ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E] shadow-sm'
+                        : 'bg-white text-[#0D3B2E] border-[#E4D9BE] hover:bg-[#E3EFEA]/50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm sm:text-base font-bold">Charged Follow-up</span>
+                      {followUpPolicy === 'paid' && (
+                        <CheckCircle2 className="w-5 h-5 text-[#D8B45F] shrink-0" />
+                      )}
+                    </div>
+                    <p
+                      className={`text-xs leading-relaxed ${
+                        followUpPolicy === 'paid' ? 'text-[#C8DBD3]' : 'text-[#4A645B]'
+                      }`}
+                    >
+                      Patients pay for follow-up consultations—either the same as your regular fee or a discounted lower amount you set below.
+                    </p>
+                  </button>
+                </div>
+
+                {followUpPolicy === 'paid' && (
+                  <div className="p-4 sm:p-5 rounded-xl bg-[#FAF6EE] border border-[#C49A3B]/50 space-y-4">
+                    <div className="space-y-1">
+                      <p className="text-xs font-bold uppercase tracking-wider text-[#9E7420]">
+                        Follow-up Charge Amount
+                      </p>
+                      <p className="text-[11px] text-[#4A645B]">
+                        Your regular fees — Clinic: <strong>₹{doctorProfile.consultationFee ?? 0}</strong> · Video: <strong>₹{doctorProfile.videoConsultationFee ?? doctorProfile.consultationFee ?? 0}</strong> · Phone: <strong>₹{doctorProfile.phoneConsultationFee ?? doctorProfile.consultationFee ?? 0}</strong>
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setFollowUpFeeMode('same')}
+                        className={`p-3.5 rounded-xl border text-left cursor-pointer transition-colors ${
+                          followUpFeeMode === 'same'
+                            ? 'bg-[#E3EFEA] border-[#0D3B2E] text-[#0D3B2E] ring-1 ring-[#0D3B2E]/20'
+                            : 'bg-white border-[#E4D9BE] text-[#355248] hover:border-[#0D3B2E]'
+                        }`}
+                      >
+                        <div className="text-sm font-bold">Same as regular fee</div>
+                        <div className="text-[11px] opacity-80 mt-0.5">
+                          Matches your regular Clinic / Video / Phone fee
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setFollowUpFeeMode('custom')}
+                        className={`p-3.5 rounded-xl border text-left cursor-pointer transition-colors ${
+                          followUpFeeMode === 'custom'
+                            ? 'bg-[#E3EFEA] border-[#0D3B2E] text-[#0D3B2E] ring-1 ring-[#0D3B2E]/20'
+                            : 'bg-white border-[#E4D9BE] text-[#355248] hover:border-[#0D3B2E]'
+                        }`}
+                      >
+                        <div className="text-sm font-bold">Lower follow-up fee</div>
+                        <div className="text-[11px] opacity-80 mt-0.5">
+                          Charge a reduced custom amount (₹)
+                        </div>
+                      </button>
+                    </div>
+
+                    {followUpFeeMode === 'custom' && (
+                      <div>
+                        <label className={labelCls}>
+                          Custom Follow-up Fee (₹, max ₹{maxRegularFee}) *
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={maxRegularFee}
+                          value={followUpFee}
+                          onChange={(e) => setFollowUpFee(e.target.value)}
+                          placeholder={`e.g. ${Math.max(100, Math.round(maxRegularFee / 2))}`}
+                          className={`${inputCls} tabular-nums max-w-xs`}
+                          required
+                        />
+                        <p className="text-[11px] text-[#4A645B] mt-1">
+                          Patients eligible for a follow-up will never be charged more than their regular mode fee.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <p className="text-xs text-[#4A645B]">
+                    Current active policy:{' '}
+                    <strong className="text-[#0D3B2E]">
+                      {doctorProfile.followUpPolicy === 'paid'
+                        ? doctorProfile.followUpFeeMode === 'same'
+                          ? 'Charged (Same as regular fee)'
+                          : `Charged (₹${doctorProfile.followUpFee ?? 0} follow-up fee)`
+                        : 'Free Follow-up (₹0)'}
+                    </strong>
+                  </p>
+                  <button
+                    type="submit"
+                    disabled={savingFollowUp || !isFollowUpDirty}
+                    className={saveBtnCls}
+                  >
+                    <Save className="w-4 h-4 text-[#D8B45F]" />
+                    <span>{savingFollowUp ? 'Saving...' : 'Save Follow-up Policy'}</span>
+                  </button>
+                </div>
+              </form>
+            </section>
           )}
 
       {/* My Clinics (Moved from hamburger menu into Profile Page) */}

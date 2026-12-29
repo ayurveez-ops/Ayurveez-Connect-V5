@@ -25,6 +25,7 @@ export const AYURVEEZ_PAYMENT_DETAILS = {
 } as const;
 
 export const AYURVEEZ_SUPPORT_WHATSAPP = '8271890090';
+export const AYURVEEZ_SUPPORT_EMAIL = AYURVEEZ_PAYMENT_DETAILS.supportEmail;
 
 export type ConsultationMode = 'online' | 'clinic' | 'panchkarma';
 
@@ -313,6 +314,9 @@ export interface DoctorPublic {
   approvalStatus: ApprovalStatus;
   medicineFulfillmentMode?: 'ayurveez' | 'self';
   publicWhatsappNumber?: string;
+  followUpPolicy?: 'free' | 'paid';
+  followUpFeeMode?: 'same' | 'custom';
+  followUpFee?: number;
   rejectionReason?: string;
   blocked?: boolean;
   blockedReason?: string;
@@ -1607,6 +1611,94 @@ export function canRescheduleAppointment(apt: Appointment, nowMs: number = Date.
   if (!start) return false;
   const threeHoursMs = 3 * 60 * 60 * 1000;
   return start.getTime() - nowMs >= threeHoursMs;
+}
+
+export function canDoctorRescheduleAppointment(
+  apt: Appointment,
+  nowMs: number = Date.now()
+): boolean {
+  if (apt.status === 'done' || apt.status === 'cancelled' || apt.status === 'in_consultation') {
+    return false;
+  }
+  const start = parseAppointmentStartDate(apt.date, apt.slot);
+  if (!start) return false;
+  const oneDayMs = 24 * 60 * 60 * 1000;
+  return start.getTime() - nowMs >= oneDayMs;
+}
+
+export function getEffectiveFollowUpFee(
+  doctor: Pick<
+    DoctorPublic,
+    | 'consultationFee'
+    | 'videoConsultationFee'
+    | 'phoneConsultationFee'
+    | 'followUpPolicy'
+    | 'followUpFeeMode'
+    | 'followUpFee'
+  >,
+  mode: ConsultationMode,
+  onlineCallType?: OnlineCallType
+): number {
+  if (doctor.followUpPolicy !== 'paid') return 0;
+  const baseFee = Number(doctor.consultationFee ?? 0) || 0;
+  const videoFee = Number(doctor.videoConsultationFee ?? baseFee) || 0;
+  const phoneFee = Number(doctor.phoneConsultationFee ?? baseFee) || 0;
+  const regularFee =
+    mode === 'online' ? (onlineCallType === 'phone' ? phoneFee : videoFee) : baseFee;
+  if (doctor.followUpFeeMode === 'same') {
+    return Math.max(0, Math.min(50000, regularFee));
+  }
+  const rawCustom = Number(doctor.followUpFee);
+  if (!Number.isFinite(rawCustom) || rawCustom < 0) {
+    return Math.max(0, Math.min(50000, regularFee));
+  }
+  return Math.max(0, Math.min(regularFee, rawCustom));
+}
+
+export function buildDoctorRescheduleWhatsAppUrl(input: {
+  appointment: Appointment;
+  doctorName: string;
+  oldDate?: string;
+  oldSlot?: string;
+  doctorPhone?: string;
+  clinicName?: string;
+}): string {
+  const apt = input.appointment;
+  const digits = (apt.whatsappNumber || apt.patientMobile || '').replace(/\D/g, '').slice(-10);
+  const oldLabel =
+    input.oldDate && input.oldSlot
+      ? `${formatDisplayDate(input.oldDate)} at ${input.oldSlot}`
+      : apt.rescheduledFrom || '';
+  const modeLabel = formatConsultationModeLabel(apt.consultationMode);
+  const docPhoneDigits = (input.doctorPhone || '').replace(/\D/g, '').slice(-10);
+  const clinicLine =
+    (apt.consultationMode === 'clinic' || apt.consultationMode === 'panchkarma') &&
+    (input.clinicName || apt.clinicName)
+      ? `*Clinic:* ${input.clinicName || apt.clinicName}`
+      : '';
+  const lines = [
+    `Namaste ${apt.patientName?.trim() || 'Patient'} ji,`,
+    '',
+    `Your upcoming Ayurvedic consultation with *${input.doctorName}* has been *rescheduled* due to updated doctor availability.`,
+    `*Booking ID:* ${apt.bookingId || apt.appointmentId}`,
+    oldLabel ? `*Previous Slot:* ${oldLabel}` : '',
+    `*New Date & Time:* ${formatDisplayDate(apt.date)} at ${apt.slot}`,
+    `*Mode:* ${modeLabel}`,
+    clinicLine,
+    '',
+    `Please let us know if this new timing works for you${
+      docPhoneDigits.length === 10 ? ` or contact us on +91 ${docPhoneDigits}` : ''
+    }.`,
+    '',
+    `Warm regards,\n*${input.doctorName}*\nAyurveez Connect`,
+  ].filter((line, i, arr) => {
+    if (line !== '') return true;
+    return i > 0 && arr[i - 1] !== '';
+  });
+  const encoded = encodeURIComponent(lines.join('\n'));
+  return digits.length === 10
+    ? `https://wa.me/91${digits}?text=${encoded}`
+    : `https://wa.me/?text=${encoded}`;
 }
 
 export function getFreeFollowUpExpiryIso(

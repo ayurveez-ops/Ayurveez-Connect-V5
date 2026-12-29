@@ -27,11 +27,13 @@ import {
   Mail,
   Sparkles,
   ExternalLink,
+  RefreshCw,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
   createDemoAppointmentForDoctor,
   deleteDemoAppointmentForDoctor,
+  getBookedSlotsForDate,
   getDoctorPrivate,
   isLocalDemoAppointment,
   listDoctorAppointments,
@@ -41,15 +43,18 @@ import {
   listDoctorTeamMembers,
   listDoctorTeamPayments,
   listLocalDemoAppointments,
+  rescheduleAppointmentByDoctor,
   updateAppointmentByDoctor,
   updateLocalDemoAppointment,
   updatePrescriptionFollowUp,
 } from '../lib/firestoreService';
 import {
   buildAppointmentReminderWhatsAppUrl,
+  buildDoctorRescheduleWhatsAppUrl,
   buildFollowUpReminderWhatsAppUrl,
   buildPatientFollowUpWhatsAppUrl,
   buildReportCheckedFollowUpWhatsAppUrl,
+  canDoctorRescheduleAppointment,
   computeFollowUpDateIso,
   daysUntilDate,
   formatConsultationModeLabel,
@@ -57,12 +62,14 @@ import {
   formatInr,
   getCurrentMonthKey,
   getDoctorFacingStatusLabel,
+  getScheduleForMode,
   getTeamMemberDueStatus,
   getTodayIso,
   isAppointmentConfirmed,
   isSafeHttpsUrl,
   loadTeamPayrollMetaMap,
   mergeTeamMemberWithPayrollMeta,
+  parseAppointmentStartDate,
   stripSampleDraftLabel,
   type Appointment,
   type AppointmentStatus,
@@ -141,6 +148,18 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
   const [inventoryReportOpen, setInventoryReportOpen] = useState(false);
   const [selectedQueueApt, setSelectedQueueApt] = useState<Appointment | null>(null);
   const [reportModalRow, setReportModalRow] = useState<TreatedPatientRow | null>(null);
+  const [rescheduleApt, setRescheduleApt] = useState<Appointment | null>(null);
+  const [rescheduleDate, setRescheduleDate] = useState('');
+  const [rescheduleSlot, setRescheduleSlot] = useState('');
+  const [rescheduleBookedSlots, setRescheduleBookedSlots] = useState<Set<string>>(new Set());
+  const [loadingRescheduleSlots, setLoadingRescheduleSlots] = useState(false);
+  const [savingReschedule, setSavingReschedule] = useState(false);
+  const [rescheduleError, setRescheduleError] = useState<string | null>(null);
+  const [rescheduledResult, setRescheduledResult] = useState<{
+    appointment: Appointment;
+    oldDate: string;
+    oldSlot: string;
+  } | null>(null);
   const [queueViewMode, setQueueViewMode] = useState<'list' | 'grid'>(() => {
     try {
       return window.localStorage.getItem('avz_doc_queue_view') === 'grid' ? 'grid' : 'list';
@@ -209,6 +228,25 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
       active = false;
     };
   }, [doctorProfile]);
+
+  useEffect(() => {
+    if (!doctorProfile || !rescheduleApt || !rescheduleDate || rescheduledResult) return;
+    let active = true;
+    setLoadingRescheduleSlots(true);
+    getBookedSlotsForDate(doctorProfile.doctorId, rescheduleDate)
+      .then((slots) => {
+        if (active) setRescheduleBookedSlots(new Set(slots));
+      })
+      .catch(() => {
+        if (active) setRescheduleBookedSlots(new Set());
+      })
+      .finally(() => {
+        if (active) setLoadingRescheduleSlots(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [doctorProfile, rescheduleApt, rescheduleDate, rescheduledResult]);
 
   const treatedPatients = useMemo<TreatedPatientRow[]>(() => {
     const aptById = new Map<string, Appointment>();
@@ -449,6 +487,59 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
       setError('Could not save consultation link.');
     } finally {
       setSavingId(null);
+    }
+  };
+
+  const openDoctorReschedule = (apt: Appointment) => {
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const tomorrowIso = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
+    const defaultDate = apt.date > tomorrowIso ? apt.date : tomorrowIso;
+    setRescheduleApt(apt);
+    setRescheduleDate(defaultDate);
+    setRescheduleSlot('');
+    setRescheduleBookedSlots(new Set());
+    setRescheduleError(null);
+    setRescheduledResult(null);
+  };
+
+  const handleConfirmDoctorReschedule = async () => {
+    if (!rescheduleApt || !rescheduleDate || !rescheduleSlot) {
+      setRescheduleError('Please choose a new date and available time slot.');
+      return;
+    }
+    const targetStart = parseAppointmentStartDate(rescheduleDate, rescheduleSlot);
+    if (!targetStart || targetStart.getTime() - Date.now() < 24 * 60 * 60 * 1000) {
+      setRescheduleError('Please choose a new slot at least 24 hours (1 day) from now.');
+      return;
+    }
+    setSavingReschedule(true);
+    setRescheduleError(null);
+    const oldDate = rescheduleApt.date;
+    const oldSlot = rescheduleApt.slot;
+    try {
+      const updated = await rescheduleAppointmentByDoctor({
+        appointment: rescheduleApt,
+        newDate: rescheduleDate,
+        newSlot: rescheduleSlot,
+      });
+      setAppointments((prev) =>
+        prev.map((a) => (a.appointmentId === updated.appointmentId ? updated : a))
+      );
+      setSelectedQueueApt((prev) =>
+        prev && prev.appointmentId === updated.appointmentId ? updated : prev
+      );
+      setRescheduledResult({ appointment: updated, oldDate, oldSlot });
+      setSavedMsg(
+        `Appointment rescheduled to ${formatDisplayDate(updated.date)} at ${updated.slot}. Please notify the patient on WhatsApp.`
+      );
+      setTimeout(() => setSavedMsg(null), 4000);
+    } catch (err) {
+      setRescheduleError(
+        err instanceof Error ? err.message : 'Unable to reschedule appointment right now.'
+      );
+    } finally {
+      setSavingReschedule(false);
     }
   };
 
@@ -1351,13 +1442,65 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
                           <MessageCircle className="w-4 h-4" />
                           <span>Send WhatsApp Appointment Reminder</span>
                         </a>
+
+                        {!isLocalDemoAppointment(activeSelectedApt.appointmentId) &&
+                          activeSelectedApt.status !== 'in_consultation' && (
+                            <div className="pt-2 border-t border-[#E4D9BE] space-y-2">
+                              {canDoctorRescheduleAppointment(activeSelectedApt) ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openDoctorReschedule(activeSelectedApt)}
+                                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-[#0D3B2E]/35 bg-white hover:bg-[#E3EFEA] text-[#0D3B2E] text-xs font-bold cursor-pointer transition-colors"
+                                >
+                                  <RefreshCw className="w-3.5 h-3.5" />
+                                  <span>Reschedule Appointment (≥ 24h prior)</span>
+                                </button>
+                              ) : (
+                                <p className="text-[11px] text-[#789087] inline-flex items-center gap-1.5">
+                                  <Clock className="w-3.5 h-3.5" />
+                                  <span>Reschedule closed (must be at least 1 day / 24h prior)</span>
+                                </p>
+                              )}
+                              {activeSelectedApt.rescheduledFrom && (
+                                <a
+                                  href={buildDoctorRescheduleWhatsAppUrl({
+                                    appointment: activeSelectedApt,
+                                    doctorName: doctorProfile.name,
+                                    doctorPhone: docPhone,
+                                    clinicName:
+                                      activeSelectedApt.clinicName ||
+                                      doctorProfile.clinics?.[0]?.name,
+                                  })}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#C49A3B] hover:bg-[#D8B45F] text-[#09261E] text-xs font-bold transition-colors"
+                                >
+                                  <MessageCircle className="w-4 h-4" />
+                                  <span>Notify Patient on WhatsApp (Rescheduled)</span>
+                                </a>
+                              )}
+                            </div>
+                          )}
                       </div>
                     );
                   })()}
                 </div>
               ) : (
-                <div className="p-3 rounded-xl bg-[#FDF4DF] border border-[#C49A3B]/50 text-[11px] text-[#7A570F]">
-                  Payment verification is pending with Ayurveez admin. Consultation and meeting link unlock automatically once confirmed.
+                <div className="space-y-2.5">
+                  <div className="p-3 rounded-xl bg-[#FDF4DF] border border-[#C49A3B]/50 text-[11px] text-[#7A570F]">
+                    Payment verification is pending with Ayurveez admin. Consultation and meeting link unlock automatically once confirmed.
+                  </div>
+                  {!isLocalDemoAppointment(activeSelectedApt.appointmentId) &&
+                    canDoctorRescheduleAppointment(activeSelectedApt) && (
+                      <button
+                        type="button"
+                        onClick={() => openDoctorReschedule(activeSelectedApt)}
+                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-[#0D3B2E]/35 bg-white hover:bg-[#E3EFEA] text-[#0D3B2E] text-xs font-bold cursor-pointer transition-colors"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Reschedule Appointment (≥ 24h prior)</span>
+                      </button>
+                    )}
                 </div>
               )}
             </div>
@@ -1828,6 +1971,209 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Doctor Reschedule Modal (minimum 24 hours / 1 day prior + WhatsApp Notify) */}
+      {rescheduleApt && (() => {
+        const docPhone =
+          doctorWhatsApp || doctorProfile.clinics?.[0]?.phone || profile?.mobile || '';
+        const modeSchedule = getScheduleForMode(
+          doctorProfile,
+          rescheduleApt.consultationMode || 'online'
+        );
+        const modeSlots = modeSchedule.timeSlots?.length
+          ? modeSchedule.timeSlots
+          : doctorProfile.timeSlots || [];
+        const tomorrowDate = new Date();
+        tomorrowDate.setDate(tomorrowDate.getDate() + 1);
+        const minRescheduleDate = `${tomorrowDate.getFullYear()}-${String(
+          tomorrowDate.getMonth() + 1
+        ).padStart(2, '0')}-${String(tomorrowDate.getDate()).padStart(2, '0')}`;
+        const nowMs = Date.now();
+        const oneDayMs = 24 * 60 * 60 * 1000;
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-[#072019]/65 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => {
+              setRescheduleApt(null);
+              setRescheduledResult(null);
+            }}
+          >
+            <div
+              className="w-full max-w-md rounded-2xl bg-[#FAF6EE] border border-[#E4D9BE] shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-4 bg-[#0D3B2E] text-[#FAF6EE] flex items-center justify-between gap-2 shrink-0">
+                <div className="min-w-0">
+                  <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#D8B45F] block">
+                    {rescheduledResult ? 'Appointment Rescheduled' : 'Reschedule Appointment'}
+                  </span>
+                  <h3 className="text-base font-semibold truncate">{rescheduleApt.patientName}</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRescheduleApt(null);
+                    setRescheduledResult(null);
+                  }}
+                  aria-label="Close reschedule modal"
+                  className="w-8 h-8 rounded-lg bg-[#FAF6EE]/10 hover:bg-[#FAF6EE]/20 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4 overflow-y-auto">
+                {rescheduledResult ? (
+                  <div className="space-y-4">
+                    <div className="p-4 rounded-xl bg-[#E3EFEA] border border-[#1B6650]/40 text-xs sm:text-sm text-[#0D3B2E] space-y-1.5">
+                      <p className="font-bold flex items-center gap-1.5 text-[#1B6650]">
+                        <Check className="w-4 h-4 shrink-0" />
+                        <span>Reschedule saved successfully!</span>
+                      </p>
+                      <p>
+                        <strong>Previous:</strong> {formatDisplayDate(rescheduledResult.oldDate)} at{' '}
+                        {rescheduledResult.oldSlot}
+                      </p>
+                      <p>
+                        <strong>New Slot:</strong>{' '}
+                        {formatDisplayDate(rescheduledResult.appointment.date)} at{' '}
+                        {rescheduledResult.appointment.slot}
+                      </p>
+                    </div>
+                    <p className="text-xs text-[#4A645B] leading-relaxed">
+                      Tap <strong>Notify Patient on WhatsApp</strong> below to open WhatsApp with a prefilled reschedule message ready to send to{' '}
+                      <strong>{rescheduledResult.appointment.patientName}</strong>.
+                    </p>
+                    <a
+                      href={buildDoctorRescheduleWhatsAppUrl({
+                        appointment: rescheduledResult.appointment,
+                        doctorName: doctorProfile.name,
+                        oldDate: rescheduledResult.oldDate,
+                        oldSlot: rescheduledResult.oldSlot,
+                        doctorPhone: docPhone,
+                        clinicName:
+                          rescheduledResult.appointment.clinicName ||
+                          doctorProfile.clinics?.[0]?.name,
+                      })}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#1B6650] hover:bg-[#0D3B2E] text-white text-sm font-bold transition-colors"
+                    >
+                      <MessageCircle className="w-4 h-4 text-[#D8B45F]" />
+                      <span>Notify Patient on WhatsApp</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRescheduleApt(null);
+                        setRescheduledResult(null);
+                      }}
+                      className="w-full py-2.5 rounded-xl border border-[#E4D9BE] bg-white text-xs font-semibold text-[#355248] cursor-pointer"
+                    >
+                      Done
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <p className="text-xs text-[#4A645B]">
+                      Current slot: <strong>{formatDisplayDate(rescheduleApt.date)}</strong> at{' '}
+                      <strong>{rescheduleApt.slot}</strong> ·{' '}
+                      {formatConsultationModeLabel(rescheduleApt.consultationMode)}. Choose a new slot at least 24 hours (1 day) ahead.
+                    </p>
+
+                    {rescheduleError && (
+                      <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                        {rescheduleError}
+                      </div>
+                    )}
+
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-[#355248] block">
+                        New Date
+                      </label>
+                      <input
+                        type="date"
+                        min={minRescheduleDate}
+                        value={rescheduleDate}
+                        onChange={(e) => {
+                          setRescheduleDate(e.target.value);
+                          setRescheduleSlot('');
+                          setRescheduleError(null);
+                        }}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E4D9BE] text-sm text-[#102A22]"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-[#355248] block">
+                        Available Slots
+                      </label>
+                      {loadingRescheduleSlots ? (
+                        <div className="h-20 rounded-xl bg-[#F2EBD9] animate-pulse" />
+                      ) : modeSlots.length === 0 ? (
+                        <p className="text-xs text-[#789087]">
+                          No slots configured for this consultation mode. Update slots in your Doctor Profile first.
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                          {modeSlots.map((slot) => {
+                            const isBooked = rescheduleBookedSlots.has(slot);
+                            const isCurrent =
+                              rescheduleDate === rescheduleApt.date && slot === rescheduleApt.slot;
+                            const start = parseAppointmentStartDate(rescheduleDate, slot);
+                            const tooSoon = !start || start.getTime() - nowMs < oneDayMs;
+                            const disabled = isBooked || isCurrent || tooSoon;
+                            const isSelected = rescheduleSlot === slot;
+                            return (
+                              <button
+                                key={slot}
+                                type="button"
+                                disabled={disabled}
+                                onClick={() => {
+                                  setRescheduleSlot(slot);
+                                  setRescheduleError(null);
+                                }}
+                                className={`px-2.5 py-2 rounded-xl border text-xs font-semibold tabular-nums transition-colors ${
+                                  isSelected
+                                    ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E] cursor-pointer'
+                                    : disabled
+                                      ? 'bg-stone-100 text-stone-400 border-stone-200 cursor-not-allowed line-through'
+                                      : 'bg-white text-[#0D3B2E] border-[#E4D9BE] hover:border-[#0D3B2E] cursor-pointer'
+                                }`}
+                              >
+                                {slot}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E4D9BE]">
+                      <button
+                        type="button"
+                        onClick={() => setRescheduleApt(null)}
+                        className="px-4 py-2.5 rounded-xl border border-[#E4D9BE] text-xs font-semibold text-[#355248] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingReschedule || !rescheduleSlot}
+                        onClick={() => void handleConfirmDoctorReschedule()}
+                        className="px-5 py-2.5 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        {savingReschedule ? 'Saving...' : 'Confirm Reschedule'}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

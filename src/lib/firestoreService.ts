@@ -20,6 +20,7 @@ import {
   AYURVEEZ_PAY_CONFIG,
   AYURVEEZ_PAYMENT_DETAILS,
   buildLockId,
+  canDoctorRescheduleAppointment,
   getTodayIso,
   slugifyDoctorName,
   type AiSuggestionDraft,
@@ -355,6 +356,9 @@ export async function updateDoctorScheduleAndClinics(
     specialization?: string;
     medicineFulfillmentMode?: 'ayurveez' | 'self';
     publicWhatsappNumber?: string;
+    followUpPolicy?: 'free' | 'paid';
+    followUpFeeMode?: 'same' | 'custom';
+    followUpFee?: number;
   }
 ): Promise<void> {
   const path = `doctors/${doctorId}`;
@@ -434,6 +438,15 @@ export async function updateDoctorScheduleAndClinics(
     }
     if (updates.publicWhatsappNumber !== undefined) {
       clean.publicWhatsappNumber = updates.publicWhatsappNumber.replace(/\D/g, '').slice(-10);
+    }
+    if (updates.followUpPolicy !== undefined) {
+      clean.followUpPolicy = updates.followUpPolicy === 'paid' ? 'paid' : 'free';
+    }
+    if (updates.followUpFeeMode !== undefined) {
+      clean.followUpFeeMode = updates.followUpFeeMode === 'same' ? 'same' : 'custom';
+    }
+    if (updates.followUpFee !== undefined) {
+      clean.followUpFee = Math.max(0, Math.min(50000, Number(updates.followUpFee) || 0));
     }
     await updateDoc(doc(db, 'doctors', doctorId), clean);
   } catch (err) {
@@ -1127,6 +1140,7 @@ export async function requestServerPaymentQuote(input: {
   consultationFeeEstimate?: number;
   consultationMode?: ConsultationMode;
   onlineCallType?: OnlineCallType;
+  followUpOfAppointmentId?: string;
   date: string;
   slot: string;
 }): Promise<PaymentQuote> {
@@ -1160,6 +1174,7 @@ export async function requestServerPaymentQuote(input: {
       doctorId: input.doctorId,
       consultationMode: input.consultationMode,
       onlineCallType: input.onlineCallType,
+      followUpOfAppointmentId: input.followUpOfAppointmentId,
       date: input.date,
       slot: input.slot,
       excludeAmountPaise,
@@ -1405,6 +1420,7 @@ export interface BookAppointmentInput {
   patientBmi?: number;
   patientGender: 'Female' | 'Male' | 'Other';
   visitType?: 'new' | 'follow_up';
+  followUpOfAppointmentId?: string;
   symptomDuration?: string;
   symptoms: string;
   medicalHistory: string;
@@ -1568,6 +1584,9 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
           patientAge: Math.max(0, Math.min(120, Math.round(input.patientAge))),
           patientGender: input.patientGender,
           visitType: input.visitType === 'follow_up' ? 'follow_up' : 'new',
+          ...(input.followUpOfAppointmentId?.trim()
+            ? { followUpOfAppointmentId: input.followUpOfAppointmentId.trim().slice(0, 128) }
+            : {}),
           symptomDuration: (input.symptomDuration || '').trim().slice(0, 120),
           symptoms: input.symptoms.trim().slice(0, 1000),
           medicalHistory: input.medicalHistory.trim().slice(0, 1000),
@@ -3167,8 +3186,8 @@ export async function saveInvestigationReportsForAppointment(
   urls: string[]
 ): Promise<string[]> {
   const clean = urls
-    .map((u) => u.trim())
-    .filter((u) => /^https:\/\/\S+/i.test(u))
+    .map((u) => u.trim().replace(/^https:\/\//i, 'https://'))
+    .filter((u) => /^https:\/\/\S+/.test(u))
     .slice(0, 3)
     .map((u) => u.slice(0, 500));
 
@@ -3247,6 +3266,66 @@ export async function rescheduleAppointmentByPatient(input: {
 }
 
 // -----------------------------------------------------------------------------
+// Doctor Reschedule Appointment (>= 24 hours / 1 day prior, atomic slot lock)
+// -----------------------------------------------------------------------------
+export async function rescheduleAppointmentByDoctor(input: {
+  appointment: Appointment;
+  newDate: string;
+  newSlot: string;
+}): Promise<Appointment> {
+  const { appointment, newDate, newSlot } = input;
+  if (!canDoctorRescheduleAppointment(appointment)) {
+    throw new Error('Appointments can only be rescheduled at least 24 hours (1 day) prior.');
+  }
+  const cleanSlot = newSlot.trim().slice(0, 30);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(newDate) || !cleanSlot) {
+    throw new Error('Please select a valid new date and time slot.');
+  }
+  const newLockId = buildLockId(appointment.doctorId, newDate, cleanSlot);
+  if (newLockId === appointment.lockId) {
+    return appointment;
+  }
+
+  const aptRef = doc(db, 'appointments', appointment.appointmentId);
+  const newLockRef = doc(db, 'slot_locks', newLockId);
+  const path = `appointments/${appointment.appointmentId}`;
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const existingLock = await tx.get(newLockRef);
+      if (existingLock.exists()) {
+        throw new Error('This time slot is already booked. Please choose another available slot.');
+      }
+      const now = serverTimestamp();
+      tx.set(newLockRef, {
+        doctorId: appointment.doctorId,
+        date: newDate,
+        slot: cleanSlot,
+        active: true,
+        createdAt: now,
+      });
+      const prevStamp = `${appointment.date} ${appointment.slot}`.slice(0, 60);
+      tx.update(aptRef, {
+        date: newDate,
+        slot: cleanSlot,
+        lockId: newLockId,
+        rescheduledFrom: prevStamp,
+        updatedAt: now,
+      });
+      return {
+        ...appointment,
+        date: newDate,
+        slot: cleanSlot,
+        lockId: newLockId,
+        rescheduledFrom: prevStamp,
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
 // Free Follow-up Booking (within doctor-suggested duration, same mode, ₹0 fee)
 // -----------------------------------------------------------------------------
 export interface FreeFollowUpBookingInput {
@@ -3260,6 +3339,7 @@ export interface FreeFollowUpBookingInput {
   whatsappNumber: string;
   patientAge: number;
   patientGender: 'Female' | 'Male' | 'Other';
+  symptomDuration?: string;
   symptoms: string;
   medicalHistory?: string;
   date: string;
@@ -3273,7 +3353,17 @@ export async function bookFreeFollowUpAppointment(
   if (cleanWhatsapp.length !== 10) {
     throw new Error('Please provide a valid 10-digit WhatsApp number.');
   }
+  const cleanEmail = input.patientEmail.trim().toLowerCase().slice(0, 200);
+  if (cleanEmail.length < 3 || !cleanEmail.includes('@')) {
+    throw new Error('Please provide a valid email address.');
+  }
   const mode: ConsultationMode = input.previousAppointment.consultationMode || 'online';
+  const callType =
+    mode === 'online' &&
+    (input.previousAppointment.onlineCallType === 'video' ||
+      input.previousAppointment.onlineCallType === 'phone')
+      ? input.previousAppointment.onlineCallType
+      : undefined;
   const appointmentId = makeId('fu');
   const lockId = buildLockId(input.doctor.doctorId, input.date, input.slot);
   const aptRef = doc(db, 'appointments', appointmentId);
@@ -3296,23 +3386,22 @@ export async function bookFreeFollowUpAppointment(
       });
 
       const isClinic = (mode === 'clinic' || mode === 'panchkarma') && Boolean(input.clinic);
+      const fallbackSymptoms = `Follow-up of ${input.previousAppointment.bookingId || input.previousAppointment.appointmentId}`;
       const record: Record<string, unknown> = {
         appointmentId,
         bookingId: appointmentId,
         lockId,
         doctorId: input.doctor.doctorId,
-        doctorName: input.doctor.name.trim().slice(0, 120),
+        doctorName: (input.doctor.name.trim() || 'Doctor').slice(0, 120),
         doctorSlug: input.doctor.slug,
         consultationMode: mode,
-        ...(mode === 'online' && input.previousAppointment.onlineCallType
-          ? { onlineCallType: input.previousAppointment.onlineCallType }
-          : {}),
+        ...(callType ? { onlineCallType: callType } : {}),
         clinicName: isClinic ? input.clinic!.name.trim().slice(0, 160) : '',
         clinicAddress: isClinic ? input.clinic!.address.trim().slice(0, 300) : '',
         clinicPhone: isClinic ? (input.clinic!.phone || '').trim().slice(0, 40) : '',
         patientId: input.patientId,
-        patientName: input.patientName.trim().slice(0, 120),
-        patientEmail: input.patientEmail.trim().toLowerCase().slice(0, 200),
+        patientName: (input.patientName.trim() || 'Patient').slice(0, 120),
+        patientEmail: cleanEmail,
         patientMobile: (input.patientMobile || cleanWhatsapp).trim().slice(0, 25),
         whatsappNumber: cleanWhatsapp,
         messageConsent: true,
@@ -3320,9 +3409,9 @@ export async function bookFreeFollowUpAppointment(
         patientGender: input.patientGender,
         visitType: 'follow_up',
         isFreeFollowUp: true,
-        followUpOfAppointmentId: input.previousAppointment.appointmentId,
-        symptomDuration: '',
-        symptoms: (input.symptoms.trim() || `Follow-up of ${input.previousAppointment.bookingId || input.previousAppointment.appointmentId}`).slice(0, 1000),
+        followUpOfAppointmentId: input.previousAppointment.appointmentId.trim().slice(0, 128),
+        symptomDuration: (input.symptomDuration || '').trim().slice(0, 120),
+        symptoms: (input.symptoms.trim().length >= 2 ? input.symptoms.trim() : fallbackSymptoms).slice(0, 1000),
         medicalHistory: (input.medicalHistory || '').trim().slice(0, 1000),
         consentGiven: true,
         date: input.date,

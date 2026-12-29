@@ -20,6 +20,8 @@ import {
   User,
   Truck,
   CreditCard,
+  Search,
+  ArrowUpDown,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -42,6 +44,7 @@ import {
   formatDisplayDate,
   formatInr,
   formatStatusLabel,
+  getEffectiveFollowUpFee,
   getFreeFollowUpExpiryIso,
   getScheduleForMode,
   getTodayIso,
@@ -63,6 +66,7 @@ export const MyAppointmentsView: React.FC<{ navigate: (next: AppRoute) => void }
   const { user } = useAuth();
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [rxs, setRxs] = useState<Prescription[]>([]);
+  const [doctorsMap, setDoctorsMap] = useState<Map<string, DoctorPublic>>(() => new Map());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -84,11 +88,15 @@ export const MyAppointmentsView: React.FC<{ navigate: (next: AppRoute) => void }
     Promise.all([
       listPatientAppointments(user.uid),
       listPatientApprovedPrescriptions(user.uid).catch(() => [] as Prescription[]),
+      listApprovedDoctors().catch(() => [] as DoctorPublic[]),
     ])
-      .then(([aptList, rxList]) => {
+      .then(([aptList, rxList, docList]) => {
         if (!active) return;
         setAppointments(aptList);
         setRxs(rxList);
+        const map = new Map<string, DoctorPublic>();
+        docList.forEach((d) => map.set(d.doctorId, d));
+        setDoctorsMap(map);
       })
       .catch(() => {
         if (active) setError('Could not load your appointments.');
@@ -244,8 +252,18 @@ export const MyAppointmentsView: React.FC<{ navigate: (next: AppRoute) => void }
               apt.status === 'waiting';
             const allowReschedule = canRescheduleAppointment(apt);
             const matchedRx = rxByAptId.get(apt.appointmentId) || null;
-            const freeFollowUpEligible = isEligibleForFreeFollowUp(apt, matchedRx);
-            const followUpExpiry = freeFollowUpEligible
+            const followUpEligible = isEligibleForFreeFollowUp(apt, matchedRx);
+            const matchedDoc = doctorsMap.get(apt.doctorId);
+            const isFollowUpPaid = matchedDoc?.followUpPolicy === 'paid';
+            const followUpFeeAmt =
+              matchedDoc && isFollowUpPaid
+                ? getEffectiveFollowUpFee(
+                    matchedDoc,
+                    apt.consultationMode || 'online',
+                    apt.onlineCallType
+                  )
+                : 0;
+            const followUpExpiry = followUpEligible
               ? getFreeFollowUpExpiryIso(apt, matchedRx)
               : '';
             const hasInvestigations = Boolean(
@@ -318,14 +336,18 @@ export const MyAppointmentsView: React.FC<{ navigate: (next: AppRoute) => void }
                         Reschedule closed (&lt; 3h)
                       </span>
                     )}
-                    {freeFollowUpEligible && (
+                    {followUpEligible && (
                       <button
                         type="button"
                         onClick={() => handleBookFreeFollowUp(apt)}
                         className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-bold cursor-pointer"
                       >
                         <CalendarDays className="w-3.5 h-3.5 text-[#D8B45F]" />
-                        <span>Free Follow-up</span>
+                        <span>
+                          {isFollowUpPaid
+                            ? `Book Follow-up (₹${followUpFeeAmt})`
+                            : 'Free Follow-up'}
+                        </span>
                       </button>
                     )}
                     {hasInvestigations && (
@@ -358,11 +380,22 @@ export const MyAppointmentsView: React.FC<{ navigate: (next: AppRoute) => void }
                   <p className="text-xs font-medium text-[#1B6650]">Online consultation</p>
                 )}
 
-                {freeFollowUpEligible && followUpExpiry && (
+                {followUpEligible && followUpExpiry && (
                   <div className="p-2.5 rounded-xl bg-[#E3EFEA]/70 border border-[#1B6650]/25 text-[11px] text-[#0D3B2E]">
-                    You are eligible for a <strong>Free Follow-up (₹0)</strong> in the same{' '}
-                    <strong>{formatConsultationModeLabel(apt.consultationMode)}</strong> mode until{' '}
-                    <strong>{formatDisplayDate(followUpExpiry)}</strong>.
+                    {isFollowUpPaid ? (
+                      <>
+                        Follow-up available in the same{' '}
+                        <strong>{formatConsultationModeLabel(apt.consultationMode)}</strong> mode until{' '}
+                        <strong>{formatDisplayDate(followUpExpiry)}</strong> (Fee:{' '}
+                        <strong>₹{followUpFeeAmt}</strong>).
+                      </>
+                    ) : (
+                      <>
+                        You are eligible for a <strong>Free Follow-up (₹0)</strong> in the same{' '}
+                        <strong>{formatConsultationModeLabel(apt.consultationMode)}</strong> mode until{' '}
+                        <strong>{formatDisplayDate(followUpExpiry)}</strong>.
+                      </>
+                    )}
                   </div>
                 )}
 
@@ -625,6 +658,8 @@ export const MyMedicationsView: React.FC = () => {
   const [doctors, setDoctors] = useState<DoctorPublic[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'doctor_az' | 'status'>('newest');
 
   useEffect(() => {
     if (!user) return;
@@ -666,6 +701,54 @@ export const MyMedicationsView: React.FC = () => {
     return map;
   }, [doctors]);
 
+  const filteredAndSortedRxs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = rxs.filter((rx) => {
+      if (!q) return true;
+      const order = orderByRxId.get(rx.prescriptionId);
+      const medNames = rx.medicines.map((m) => m.name).join(' ');
+      const hay = [
+        rx.diagnosis,
+        rx.doctorName,
+        rx.appointmentId,
+        rx.date,
+        medNames,
+        order?.status || '',
+        order?.bookingId || '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+
+    const statusRank: Record<string, number> = {
+      pending: 1,
+      quoted: 2,
+      paid: 3,
+      shipped: 4,
+      delivered: 5,
+      cancelled: 6,
+    };
+
+    return [...filtered].sort((a, b) => {
+      if (sortBy === 'oldest') {
+        return a.date.localeCompare(b.date) || a.prescriptionId.localeCompare(b.prescriptionId);
+      }
+      if (sortBy === 'doctor_az') {
+        return (
+          (a.doctorName || '').localeCompare(b.doctorName || '') ||
+          b.date.localeCompare(a.date)
+        );
+      }
+      if (sortBy === 'status') {
+        const rankA = statusRank[orderByRxId.get(a.prescriptionId)?.status || ''] ?? 99;
+        const rankB = statusRank[orderByRxId.get(b.prescriptionId)?.status || ''] ?? 99;
+        return rankA - rankB || b.date.localeCompare(a.date);
+      }
+      return b.date.localeCompare(a.date) || b.prescriptionId.localeCompare(a.prescriptionId);
+    });
+  }, [rxs, orderByRxId, searchQuery, sortBy]);
+
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-6 sm:py-10 space-y-5">
       <div className="space-y-1">
@@ -679,6 +762,47 @@ export const MyMedicationsView: React.FC = () => {
           View your prescribed medicines consultation-wise and tap Buy to get the best discounted price on WhatsApp.
         </p>
       </div>
+
+      {!loading && rxs.length > 0 && (
+        <div className="flex flex-col sm:flex-row gap-2.5 sm:items-center">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-[#789087] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search medicine, doctor, diagnosis, booking ID, or status..."
+              className="w-full pl-10 pr-9 py-2.5 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm text-[#102A22] focus:outline-none focus:ring-2 focus:ring-[#C49A3B]/40 focus:border-[#0D3B2E]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[#789087] hover:text-[#0D3B2E] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          <div className="relative sm:w-48 shrink-0">
+            <ArrowUpDown className="w-3.5 h-3.5 text-[#9E7420] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <select
+              aria-label="Sort medications"
+              value={sortBy}
+              onChange={(e) =>
+                setSortBy(e.target.value as 'newest' | 'oldest' | 'doctor_az' | 'status')
+              }
+              className="w-full pl-8 pr-3 py-2.5 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm font-semibold text-[#0D3B2E] cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#C49A3B]/40 focus:border-[#0D3B2E]"
+            >
+              <option value="newest">Newest first</option>
+              <option value="oldest">Oldest first</option>
+              <option value="doctor_az">Doctor A–Z</option>
+              <option value="status">Order status</option>
+            </select>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-800">{error}</div>
@@ -694,9 +818,23 @@ export const MyMedicationsView: React.FC = () => {
             Once your doctor approves a prescription, your medicines will appear here ready to order.
           </p>
         </div>
+      ) : filteredAndSortedRxs.length === 0 ? (
+        <div className="p-8 rounded-2xl bg-[#FDFBF6] border border-dashed border-[#E4D9BE] text-center space-y-3">
+          <p className="font-display text-xl font-semibold text-[#0D3B2E]">No matching medications</p>
+          <p className="text-xs sm:text-sm text-[#4A645B]">
+            Try a different medicine name, doctor, or booking ID.
+          </p>
+          <button
+            type="button"
+            onClick={() => setSearchQuery('')}
+            className="px-4 py-2 rounded-xl bg-[#0D3B2E] text-[#FAF6EE] text-xs font-semibold cursor-pointer"
+          >
+            Clear search
+          </button>
+        </div>
       ) : (
         <div className="space-y-4">
-          {rxs.map((rx) => {
+          {filteredAndSortedRxs.map((rx) => {
             const order = orderByRxId.get(rx.prescriptionId);
             const doctor = docById.get(rx.doctorId);
             const docWa = (doctor?.publicWhatsappNumber || '').replace(/\D/g, '').slice(-10);

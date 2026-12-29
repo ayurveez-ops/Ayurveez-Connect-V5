@@ -263,9 +263,9 @@ export const AdminMedicineOrdersView: React.FC = () => {
       discountAmount: discount,
       finalAmount: finalAmt,
       paymentUrl,
-      trackingNumber: draft.status === 'shipped' ? draft.trackingNumber.trim() : draft.trackingNumber.trim(),
-      trackingUrl: draft.status === 'shipped' ? draft.trackingUrl.trim() : draft.trackingUrl.trim(),
-      courierName: draft.status === 'shipped' ? draft.courierName.trim() : draft.courierName.trim(),
+      trackingNumber: draft.trackingNumber.trim(),
+      trackingUrl: draft.trackingUrl.trim(),
+      courierName: draft.courierName.trim(),
       adminNote: draft.adminNote.trim(),
       status: normalizeOrderStatus(draft.status),
     };
