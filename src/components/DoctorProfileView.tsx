@@ -167,6 +167,12 @@ export const DoctorProfileView: React.FC = () => {
   const [specialization, setSpecialization] = useState<string>(
     doctorProfile?.specialization || ''
   );
+  const [medicineFulfillmentMode, setMedicineFulfillmentMode] = useState<'ayurveez' | 'self'>(
+    doctorProfile?.medicineFulfillmentMode === 'self' ? 'self' : 'ayurveez'
+  );
+  const [publicWhatsappNumber, setPublicWhatsappNumber] = useState<string>(
+    doctorProfile?.publicWhatsappNumber || ''
+  );
   const [profileBaseline, setProfileBaseline] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
 
@@ -262,12 +268,19 @@ export const DoctorProfileView: React.FC = () => {
     setCustomLanguage(initCustomLang);
     setBio(doctorProfile.bio || '');
     setSpecialization(doctorProfile.specialization || '');
+    const initFulfill: 'ayurveez' | 'self' =
+      doctorProfile.medicineFulfillmentMode === 'self' ? 'self' : 'ayurveez';
+    const initPubWa = (doctorProfile.publicWhatsappNumber || '').replace(/\D/g, '').slice(-10);
+    setMedicineFulfillmentMode(initFulfill);
+    setPublicWhatsappNumber(initPubWa);
     setProfileBaseline(
       JSON.stringify({
         l: initLangOpt,
         c: initCustomLang,
         b: (doctorProfile.bio || '').trim(),
         s: (doctorProfile.specialization || '').trim(),
+        mf: initFulfill,
+        pwa: initPubWa,
       })
     );
 
@@ -351,8 +364,10 @@ export const DoctorProfileView: React.FC = () => {
         c: selectedLangOption === 'Other' ? customLanguage.trim() : '',
         b: bio.trim(),
         s: specialization.trim(),
+        mf: medicineFulfillmentMode,
+        pwa: publicWhatsappNumber.replace(/\D/g, '').slice(-10),
       }),
-    [selectedLangOption, customLanguage, bio, specialization]
+    [selectedLangOption, customLanguage, bio, specialization, medicineFulfillmentMode, publicWhatsappNumber]
   );
   const isProfileDirty = profileBaseline !== '' && currentProfileSnap !== profileBaseline;
 
@@ -487,6 +502,8 @@ export const DoctorProfileView: React.FC = () => {
           bio: string;
           specialization: string;
           languages: string[];
+          medicineFulfillmentMode: 'ayurveez' | 'self';
+          publicWhatsappNumber: string;
         } = {
           preferredLanguage: prefLang,
           bio: bio.trim(),
@@ -494,6 +511,11 @@ export const DoctorProfileView: React.FC = () => {
           languages: Array.from(
             new Set([prefLang, ...(doctorProfile.languages || []).filter(Boolean)])
           ).slice(0, 6),
+          medicineFulfillmentMode,
+          publicWhatsappNumber:
+            medicineFulfillmentMode === 'self'
+              ? (publicWhatsappNumber || priv?.whatsappNumber || priv?.mobile || '').replace(/\D/g, '').slice(-10)
+              : '',
         };
         if (photoURL && photoURL !== (doctorProfile.photoURL || '')) {
           docPayload.photoURL = photoURL;
@@ -1050,6 +1072,65 @@ export const DoctorProfileView: React.FC = () => {
                 <label className={labelCls}>Short Bio</label>
                 <input value={bio} onChange={(e) => setBio(e.target.value)} className={inputCls} />
               </div>
+            </div>
+
+            <div className="p-4 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] space-y-3">
+              <div>
+                <label className={labelCls}>Medicine Delivery &amp; Management</label>
+                <p className="text-[11px] text-[#4A645B]">
+                  Choose who handles ordering, billing, and dispatch of prescribed medicines for your patients.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setMedicineFulfillmentMode('ayurveez')}
+                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                    medicineFulfillmentMode === 'ayurveez'
+                      ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E]'
+                      : 'bg-white text-[#0D3B2E] border-[#E4D9BE] hover:bg-[#E3EFEA]/50'
+                  }`}
+                >
+                  <div className="text-xs font-bold">Via Ayurveez Desk</div>
+                  <div className={`text-[11px] mt-0.5 ${medicineFulfillmentMode === 'ayurveez' ? 'text-[#C8DBD3]' : 'text-[#4A645B]'}`}>
+                    Orders route to Ayurveez WhatsApp (+91 {AYURVEEZ_SUPPORT_WHATSAPP}).
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMedicineFulfillmentMode('self');
+                    if (!publicWhatsappNumber) {
+                      const fallback = (priv?.whatsappNumber || priv?.mobile || '').replace(/\D/g, '').slice(-10);
+                      if (fallback) setPublicWhatsappNumber(fallback);
+                    }
+                  }}
+                  className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                    medicineFulfillmentMode === 'self'
+                      ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E]'
+                      : 'bg-white text-[#0D3B2E] border-[#E4D9BE] hover:bg-[#E3EFEA]/50'
+                  }`}
+                >
+                  <div className="text-xs font-bold">By Myself (Doctor Clinic)</div>
+                  <div className={`text-[11px] mt-0.5 ${medicineFulfillmentMode === 'self' ? 'text-[#C8DBD3]' : 'text-[#4A645B]'}`}>
+                    Patients message your WhatsApp directly to order medicines.
+                  </div>
+                </button>
+              </div>
+              {medicineFulfillmentMode === 'self' && (
+                <div>
+                  <label className={labelCls}>Doctor WhatsApp Number for Medicine Orders (10 digits)</label>
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    value={publicWhatsappNumber}
+                    onChange={(e) => setPublicWhatsappNumber(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                    placeholder="e.g. 9876543210"
+                    className={`${inputCls} tabular-nums`}
+                  />
+                </div>
+              )}
             </div>
 
             <button

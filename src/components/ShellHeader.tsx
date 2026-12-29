@@ -23,6 +23,10 @@ import {
   UserPlus,
   CreditCard,
   MoreHorizontal,
+  Sparkles,
+  HeartPulse,
+  Pill,
+  ShoppingBag,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { getCopy } from '../lib/i18n';
@@ -35,6 +39,8 @@ export type AppRoute =
   | { view: 'checkout' }
   | { view: 'my_appointments' }
   | { view: 'my_prescriptions' }
+  | { view: 'my_medications' }
+  | { view: 'health_report'; bookingId?: string }
   | { view: 'view_prescription'; prescriptionId: string }
   | { view: 'profile' }
   | { view: 'doctor_dashboard' }
@@ -44,13 +50,16 @@ export type AppRoute =
   | { view: 'doctor_link' }
   | { view: 'doctor_inventory' }
   | { view: 'doctor_team' }
+  | { view: 'doctor_prescription_ai' }
   | { view: 'consultation'; appointmentId: string }
   | { view: 'admin_dashboard'; tab?: 'overview' | 'payments' | 'settings' | 'catalog' }
   | { view: 'admin_pending' }
   | { view: 'admin_all' }
   | { view: 'admin_patients' }
   | { view: 'admin_google_users' }
+  | { view: 'admin_medicine_orders' }
   | { view: 'team_portal'; slug: string }
+  | { view: 'contact' }
   | { view: 'privacy' }
   | { view: 'terms' };
 
@@ -201,7 +210,7 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
                   <DrawerItem icon={<Search className="w-4 h-4" />} label="Find a doctor" onClick={() => go({ view: 'find_doctor' })} />
                   <DrawerItem icon={<Stethoscope className="w-4 h-4" />} label="Join as doctor" onClick={() => go({ view: 'join_doctor' })} />
                   <DrawerItem icon={<Info className="w-4 h-4" />} label="About" onClick={() => go({ view: 'home', section: 'about' })} />
-                  <DrawerItem icon={<Mail className="w-4 h-4" />} label="Contact" onClick={() => go({ view: 'home', section: 'contact' })} />
+                  <DrawerItem icon={<Mail className="w-4 h-4" />} label="Contact Us" onClick={() => go({ view: 'contact' })} />
                   <div className="pt-2 mt-2 border-t border-[#E4D9BE]">
                     <DrawerItem icon={<LogIn className="w-4 h-4" />} label="Sign in" onClick={handleSignIn} accent />
                   </div>
@@ -212,8 +221,10 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
                 <>
                   <DrawerItem icon={<CalendarDays className="w-4 h-4" />} label="My appointments" onClick={() => go({ view: 'my_appointments' })} />
                   <DrawerItem icon={<FileText className="w-4 h-4" />} label="My prescriptions" onClick={() => go({ view: 'my_prescriptions' })} />
+                  <DrawerItem icon={<Pill className="w-4 h-4" />} label="Medications" onClick={() => go({ view: 'my_medications' })} />
+                  <DrawerItem icon={<HeartPulse className="w-4 h-4" />} label="Health Report" onClick={() => go({ view: 'health_report' })} />
                   <DrawerItem icon={<Search className="w-4 h-4" />} label="Find a doctor" onClick={() => go({ view: 'find_doctor' })} />
-                  <DrawerItem icon={<User className="w-4 h-4" />} label="Profile" onClick={() => go({ view: 'profile' })} />
+                  <DrawerItem icon={<Mail className="w-4 h-4" />} label="Contact Us" onClick={() => go({ view: 'contact' })} />
                   <div className="pt-2 mt-2 border-t border-[#E4D9BE]">
                     <DrawerItem icon={<LogOut className="w-4 h-4" />} label="Sign out" onClick={handleSignOut} />
                   </div>
@@ -224,6 +235,7 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
                 <>
                   <DrawerItem icon={<LayoutDashboard className="w-4 h-4" />} label="Dashboard" onClick={() => go({ view: 'doctor_dashboard' })} />
                   <DrawerItem icon={<Users className="w-4 h-4" />} label="Today's queue" onClick={() => go({ view: 'doctor_queue' })} />
+                  <DrawerItem icon={<Sparkles className="w-4 h-4" />} label="Prescription AI" onClick={() => go({ view: 'doctor_prescription_ai' })} />
                   <DrawerItem icon={<FileText className="w-4 h-4" />} label="Patients & Prescription" onClick={() => go({ view: 'doctor_prescriptions' })} />
                   <DrawerItem icon={<Package className="w-4 h-4" />} label="Inventory" onClick={() => go({ view: 'doctor_inventory' })} />
                   <DrawerItem icon={<UserPlus className="w-4 h-4" />} label="Team Manage" onClick={() => go({ view: 'doctor_team' })} />
@@ -243,6 +255,7 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
                   <DrawerItem icon={<Users className="w-4 h-4" />} label="Patients" onClick={() => go({ view: 'admin_patients' })} />
                   <DrawerItem icon={<User className="w-4 h-4" />} label="Google Sign-Ins" onClick={() => go({ view: 'admin_google_users' })} />
                   <DrawerItem icon={<CreditCard className="w-4 h-4" />} label="Payment Gateway" onClick={() => go({ view: 'admin_dashboard', tab: 'payments' })} />
+                  <DrawerItem icon={<ShoppingBag className="w-4 h-4" />} label="Medicine Orders" onClick={() => go({ view: 'admin_medicine_orders' })} />
                   <DrawerItem icon={<Package className="w-4 h-4" />} label="Manage Catalogs" onClick={() => go({ view: 'admin_dashboard', tab: 'catalog' })} />
                   <DrawerItem icon={<Settings className="w-4 h-4" />} label="Settings" onClick={() => go({ view: 'admin_dashboard', tab: 'settings' })} />
                   <div className="pt-2 mt-2 border-t border-[#E4D9BE]">
@@ -329,6 +342,7 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
               className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer transition-colors ${
                 moreOpen ||
                 route.view === 'doctor_prescriptions' ||
+                route.view === 'doctor_prescription_ai' ||
                 route.view === 'doctor_team' ||
                 route.view === 'doctor_link' ||
                 route.view === 'profile'
@@ -369,6 +383,11 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
                   </button>
                 </div>
                 <div className="space-y-1 pt-1">
+                  <DrawerItem
+                    icon={<Sparkles className="w-4 h-4" />}
+                    label="Prescription AI (External Rx)"
+                    onClick={() => go({ view: 'doctor_prescription_ai' })}
+                  />
                   <DrawerItem
                     icon={<FileText className="w-4 h-4" />}
                     label="Patients & Prescription"

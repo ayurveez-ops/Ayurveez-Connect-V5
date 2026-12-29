@@ -213,6 +213,13 @@ export async function handleGeminiDiagnosticInterview(
   const pathyMode: 'ayurveda' | 'allopathy' | 'both' =
     rawPathy === 'ayurveda' || rawPathy === 'allopathy' ? rawPathy : 'both';
 
+  const rawLang = typeof body.language === 'string' ? body.language.trim().toLowerCase() : 'en';
+  const language: 'en' | 'hi' = rawLang === 'hi' ? 'hi' : 'en';
+  const languageInstruction =
+    language === 'hi'
+      ? `IMPORTANT LANGUAGE RULE: Write EVERY question, EVERY answer option, "purpose", "workingHypothesis", and "reasoning" in clear, natural conversational HINDI (Devanagari script) that a doctor can read directly to a Hindi-speaking patient. Keep classical Ayurvedic/medical terms understandable by adding the standard term in parentheses where helpful (e.g. "क्या बुखार एक दिन छोड़कर आता है (विषम ज्वर / मलेरिया संदेह)?").`
+      : `LANGUAGE RULE: Write all questions, options, purpose, workingHypothesis, and reasoning in clear clinical English.`;
+
   const rawRound = Number(body.round);
   const round = Number.isFinite(rawRound) && rawRound >= 1 ? Math.min(Math.floor(rawRound), 6) : 1;
 
@@ -249,10 +256,10 @@ export async function handleGeminiDiagnosticInterview(
       : '\nANSWERS ALREADY COLLECTED: None yet (this is the very first question).';
 
   const countInstruction = isOneByOne
-    ? `Return EXACTLY 1 (or 2 max) brand-new, highest-yield NEXT question in "nextQuestions" that follows directly from the patient's previous answer to narrow down the exact disease AND subtype.`
-    : `Generate 4 targeted follow-up questions in "nextQuestions" (or 3 if very close to confirmation) that have NOT been asked yet.`;
+    ? `Return EXACTLY 1 brand-new, highest-yield NEXT question in "nextQuestions" adapted directly to the patient's previous answer to narrow down the exact disease AND subtype.`
+    : `Generate EXACTLY 2 high-yield, non-overlapping diagnostic questions in "nextQuestions" ordered sequentially from broadest discriminator to exact subtype discriminator. If earlier answers are already provided (in ANSWERS ALREADY COLLECTED), adapt the 2 new questions strictly to those answers. If the disease AND its exact type/subtype can already be confirmed with confidence >= 82%, set "readyForDiagnosis": true and return "nextQuestions": [].`;
 
-  const prompt = `You are a senior dual-trained physician (BAMS Ayurvedic Acharya & MBBS/MD Internal Medicine${Number(patientAge) > 0 && Number(patientAge) <= 18 ? ' + Pediatrics / Kaumarabhritya' : ''}) interviewing a patient one step at a time through the attending doctor to reach an ACCURATE FINAL DIAGNOSIS including the EXACT TYPE / SUBTYPE and clear clinical reasoning WHY.
+  const prompt = `You are a senior dual-trained physician (BAMS Ayurvedic Acharya & MBBS/MD Internal Medicine${Number(patientAge) > 0 && Number(patientAge) <= 18 ? ' + Pediatrics / Kaumarabhritya' : ''}) interviewing a patient through the attending doctor to reach an ACCURATE FINAL DIAGNOSIS including the EXACT TYPE / SUBTYPE and clear clinical reasoning WHY.
 
 PATIENT PROFILE:
 - Age: ${patientAge}, Gender: ${patientGender}
@@ -263,10 +270,13 @@ PATIENT PROFILE:
 - Past History / Notes: ${notes || 'None'}
 - Question Step / Round: ${round}
 - Selected Diagnostic Pathy: ${pathyMode.toUpperCase()}
+- Output Language: ${language === 'hi' ? 'HINDI (Devanagari)' : 'ENGLISH'}
 ${historyBlock}
 
 DIAGNOSTIC PATHY RULE:
 ${pathyInstruction}
+
+${languageInstruction}
 
 STRICT REQUIREMENTS:
 1. Act as an experienced doctor trying to pin down the EXACT disease AND its EXACT TYPE/SUBTYPE (for example: if fever -> which Jwara subtype such as Vatika, Paittika, Kaphaja, Sannipatika, Vishama Jwara [Santata/Satata/Anyedyushka/Tritiyaka/Chaturthaka], Sama/Nirama AND which modern fever subtype such as Viral URI, Dengue, Malaria, Enteric/Typhoid, UTI/Bacterial, TB, Inflammatory — and explain WHY based on the collected answers). Apply the same subtype rigor to ANY complaint.
@@ -274,7 +284,7 @@ STRICT REQUIREMENTS:
 3. CRITICAL: NEVER repeat, reword, or overlap any question already in "ANSWERS ALREADY COLLECTED".
 4. CRITICAL: Each question MUST include 4 to 6 UNIQUE, CONCRETE, QUESTION-SPECIFIC answer "options" tailored strictly to THAT exact question. NEVER reuse generic options like Yes/No/Mild/Severe across questions.
 5. Update "workingHypothesis", "confidencePercent" (0-100), and "primaryDiagnosisCandidate" reflecting all answers so far.
-6. Set "readyForDiagnosis": true when confidencePercent >= 82 or round >= 6.
+6. Set "readyForDiagnosis": true AND return "nextQuestions": [] when confidencePercent >= 82 or round >= 6 (or when the exact disease and subtype are clinically confirmed) so the questionnaire stops immediately.
 
 Return ONLY raw valid JSON matching this exact shape:
 {
@@ -324,7 +334,11 @@ Return ONLY raw valid JSON matching this exact shape:
     }
 
     const parsed = JSON.parse(rawText) as Record<string, unknown>;
-    if (!Array.isArray(parsed.nextQuestions) || parsed.nextQuestions.length === 0) {
+    const hasQuestions = Array.isArray(parsed.nextQuestions) && parsed.nextQuestions.length > 0;
+    const isConfirmed =
+      Boolean(parsed.readyForDiagnosis) ||
+      (typeof parsed.confidencePercent === 'number' && parsed.confidencePercent >= 82);
+    if (!hasQuestions && !isConfirmed) {
       sendJson(res, 502, { error: 'AI returned no follow-up questions.' });
       return;
     }

@@ -19,9 +19,12 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import {
   bookAppointmentAtomic,
+  bookFreeFollowUpAppointment,
   getBookedSlotsForDate,
   getDoctorBySlug,
   getPlatformSettings,
+  listPatientAppointments,
+  listPatientApprovedPrescriptions,
   requestServerPaymentQuote,
 } from '../lib/firestoreService';
 import {
@@ -30,11 +33,13 @@ import {
   formatConsultationModeLabel,
   formatDisplayDate,
   formatInr,
+  getFreeFollowUpExpiryIso,
   getMaxBookingIso,
   getScheduleForMode,
   getTodayIso,
   getWeekdayShort,
   isAfterMaxBookingDate,
+  isEligibleForFreeFollowUp,
   isPastDate,
   isSlotBookable,
   isSlotInPast,
@@ -76,6 +81,7 @@ interface CheckoutDraft {
   symptomDuration?: string;
   symptoms: string;
   medicalHistory: string;
+  driveRecordsUrl?: string;
   consentGiven: boolean;
   messageConsent: boolean;
   paymentQuote: PaymentQuote;
@@ -153,8 +159,14 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
   const [symptomDuration, setSymptomDuration] = useState('');
   const [symptoms, setSymptoms] = useState('');
   const [medicalHistory, setMedicalHistory] = useState('');
+  const [driveRecordsUrl, setDriveRecordsUrl] = useState('');
   const [consentGiven, setConsentGiven] = useState(false);
   const [messageConsent, setMessageConsent] = useState(false);
+
+  // Free follow-up state (?followUpOf=<appointmentId>&mode=<mode>)
+  const [followUpSourceApt, setFollowUpSourceApt] = useState<Appointment | null>(null);
+  const [followUpExpiryIso, setFollowUpExpiryIso] = useState('');
+  const isFreeFollowUp = Boolean(followUpSourceApt);
 
   // Payment step state
   const [step, setStep] = useState<'form' | 'payment'>('form');
@@ -193,6 +205,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
         symptomDuration,
         symptoms,
         medicalHistory,
+        driveRecordsUrl,
         consentGiven,
         messageConsent,
         paymentQuote,
@@ -287,6 +300,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
       if (draft.symptomDuration) setSymptomDuration(draft.symptomDuration);
       if (draft.symptoms) setSymptoms(draft.symptoms);
       if (draft.medicalHistory) setMedicalHistory(draft.medicalHistory);
+      if (draft.driveRecordsUrl) setDriveRecordsUrl(draft.driveRecordsUrl);
       if (typeof draft.consentGiven === 'boolean') setConsentGiven(draft.consentGiven);
       if (typeof draft.messageConsent === 'boolean') setMessageConsent(draft.messageConsent);
       setPaymentQuote(draft.paymentQuote);
@@ -524,6 +538,16 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
     if (!symptomDuration.trim()) {
       return 'Please enter the duration of your disease or symptoms (e.g., 2 weeks, 3 months).';
     }
+    if (driveRecordsUrl.trim()) {
+      try {
+        const parsed = new URL(driveRecordsUrl.trim());
+        if (parsed.protocol !== 'https:') {
+          return 'Please enter a valid https:// Google Drive URL (or leave it blank).';
+        }
+      } catch {
+        return 'Please enter a valid Google Drive URL starting with https:// (or leave it blank).';
+      }
+    }
     if (!consentGiven) {
       return 'Please confirm teleconsultation consent before continuing.';
     }
@@ -533,12 +557,89 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
     return null;
   };
 
+  // Check ?followUpOf=<appointmentId> for free follow-up eligibility
+  useEffect(() => {
+    if (!user || !doctor) return;
+    const params = new URLSearchParams(window.location.search);
+    const followUpOf = params.get('followUpOf')?.trim();
+    if (!followUpOf) {
+      setFollowUpSourceApt(null);
+      setFollowUpExpiryIso('');
+      return;
+    }
+    let active = true;
+    Promise.all([
+      listPatientAppointments(user.uid).catch(() => [] as Appointment[]),
+      listPatientApprovedPrescriptions(user.uid).catch(() => [] as import('../lib/types').Prescription[]),
+    ]).then(([apts, rxs]) => {
+      if (!active) return;
+      const src = apts.find(
+        (a) => a.appointmentId === followUpOf && a.doctorId === doctor.doctorId
+      );
+      if (!src) return;
+      const rx = rxs.find((r) => r.appointmentId === src.appointmentId) || null;
+      if (isEligibleForFreeFollowUp(src, rx)) {
+        setFollowUpSourceApt(src);
+        setFollowUpExpiryIso(getFreeFollowUpExpiryIso(src, rx));
+        const lockedMode: ConsultationMode = src.consultationMode || 'online';
+        setConsultationMode(lockedMode);
+        if (src.onlineCallType) setOnlineCallType(src.onlineCallType);
+        setVisitType('follow_up');
+        if (!patientName && src.patientName) setPatientName(src.patientName);
+        if (!whatsappNumber && (src.whatsappNumber || src.patientMobile)) {
+          setWhatsappNumber((src.whatsappNumber || src.patientMobile || '').replace(/\D/g, '').slice(-10));
+        }
+        if (!patientAge && src.patientAge) setPatientAge(String(src.patientAge));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [user, doctor]);
+
   const fetchQuoteAndProceed = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!doctor || !user) return;
     const validationErr = validateForm();
     if (validationErr) {
       setError(validationErr);
+      return;
+    }
+
+    // Free follow-up skips payment completely & locks to previous consultation mode
+    if (followUpSourceApt) {
+      setQuoteLoading(true);
+      setError(null);
+      try {
+        const lockedMode: ConsultationMode = followUpSourceApt.consultationMode || 'online';
+        const isClinicVisit = lockedMode === 'clinic' || lockedMode === 'panchkarma';
+        const clinic = isClinicVisit
+          ? modeClinics[selectedClinicIdx] || modeClinics[0] || null
+          : null;
+        const cleanWhatsapp = whatsappNumber.replace(/\D/g, '').slice(-10);
+        await bookFreeFollowUpAppointment({
+          doctor,
+          clinic,
+          previousAppointment: followUpSourceApt,
+          patientId: user.uid,
+          patientName: patientName.trim(),
+          patientEmail: patientEmail.trim().toLowerCase(),
+          patientMobile: cleanWhatsapp,
+          whatsappNumber: cleanWhatsapp,
+          patientAge: Number(patientAge),
+          patientGender,
+          symptoms: symptoms.trim(),
+          medicalHistory: medicalHistory.trim(),
+          date: selectedDate,
+          slot: selectedSlot,
+        });
+        clearCheckoutDraft();
+        navigate({ view: 'my_appointments' });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to book free follow-up right now.');
+      } finally {
+        setQuoteLoading(false);
+      }
       return;
     }
 
@@ -609,6 +710,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
         symptomDuration: symptomDuration.trim(),
         symptoms: symptoms.trim(),
         medicalHistory: medicalHistory.trim(),
+        driveRecordsUrl: driveRecordsUrl.trim() || undefined,
         date: selectedDate,
         slot: selectedSlot,
         consentGiven: true,
@@ -1147,13 +1249,17 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
               <select
                 id="consultation-mode-select"
                 value={consultationMode}
+                disabled={isFreeFollowUp}
                 onChange={(e) => {
+                  if (isFreeFollowUp) return;
                   const nextMode = e.target.value as ConsultationMode;
                   setError(null);
                   setConsultationMode(nextMode);
                   setSelectedSlot('');
                 }}
-                className={`${inputCls} font-semibold text-[#0D3B2E] appearance-none pr-10 cursor-pointer`}
+                className={`${inputCls} font-semibold text-[#0D3B2E] appearance-none pr-10 ${
+                  isFreeFollowUp ? 'opacity-75 cursor-not-allowed bg-[#E3EFEA]/40' : 'cursor-pointer'
+                }`}
               >
                 <option value="online">Online Consultation (Video / Phone call)</option>
                 <option value="clinic" disabled={!doctor.clinics.length && !doctor.scheduleByMode?.clinic?.timeSlots?.length}>
@@ -1163,6 +1269,13 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
               </select>
               <ChevronRight className="w-4 h-4 text-[#0D3B2E] rotate-90 pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2" />
             </div>
+            {isFreeFollowUp && (
+              <div className="mt-2 p-3 rounded-xl bg-[#E3EFEA] border border-[#1B6650]/40 text-xs text-[#0D3B2E] font-medium">
+                <strong>Free Follow-up Consultation (₹0.00):</strong> Locked to your previous{' '}
+                <strong>{formatConsultationModeLabel(followUpSourceApt?.consultationMode)}</strong> mode
+                {followUpExpiryIso ? ` · Valid until ${formatDisplayDate(followUpExpiryIso)}` : ''}. No payment required!
+              </div>
+            )}
             <p className="text-xs text-[#4A645B] mt-1.5 inline-flex items-center gap-1.5">
               {consultationMode === 'online' ? (
                 <>
@@ -1743,6 +1856,24 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
             />
           </div>
 
+          <div>
+            <label className={labelCls}>
+              Previous prescription / reports / photos (Google Drive URL, optional)
+            </label>
+            <input
+              type="url"
+              maxLength={500}
+              value={driveRecordsUrl}
+              onChange={(e) => setDriveRecordsUrl(e.target.value)}
+              placeholder="https://drive.google.com/drive/folders/..."
+              className={inputCls}
+            />
+            <p className="text-[11px] text-[#5A736A] mt-1">
+              Optional: Share a Google Drive link (&ldquo;Anyone with the link can view&rdquo;) for
+              previous prescriptions, lab reports, or photos.
+            </p>
+          </div>
+
           <div className="space-y-3">
             <label className="flex items-start gap-3 p-4 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] cursor-pointer text-xs text-[#2C4A3F] leading-relaxed">
               <input
@@ -1776,7 +1907,11 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
             disabled={quoteLoading || !selectedSlot}
             className="w-full py-4 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-base font-semibold cursor-pointer disabled:opacity-50 transition-colors"
           >
-            {quoteLoading ? 'Please wait...' : 'Continue to Payment'}
+            {quoteLoading
+              ? 'Please wait...'
+              : isFreeFollowUp
+                ? 'Confirm Free Follow-up (₹0)'
+                : 'Continue to Payment'}
           </button>
         </form>
       )}

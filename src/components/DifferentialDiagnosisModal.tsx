@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { X, ShieldCheck, HelpCircle, BookOpen, Layers, Search } from 'lucide-react';
+import { X, ShieldCheck, HelpCircle, BookOpen, Search } from 'lucide-react';
 import type { MedicalAnalysisResult } from '../services/geminiMedical';
 import { getQuestionSpecificQuickAnswers } from '../utils/prashnaQuickAnswers';
 
@@ -93,190 +93,173 @@ export const DifferentialDiagnosisModal: React.FC<DifferentialDiagnosisModalProp
         </div>
 
         {/* Body */}
-        <div className="p-6 overflow-y-auto space-y-6 text-xs scrollbar-thin">
-          {/* Section 1: Confirmation */}
-          {confirmation && (
-            <section className="space-y-4">
-              <div className="flex items-center gap-2 pb-1.5 border-b border-slate-200 dark:border-slate-800">
-                <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-800 dark:text-slate-200">
-                  1. Confirmation Standards for {confirmation.targetDisease}
-                </h4>
-              </div>
+        <div className="p-6 overflow-y-auto space-y-5 text-xs scrollbar-thin">
+          {/* Section 1: Nidana Panchaka of Diagnosed Disease */}
+          {(() => {
+            const diseaseTitle =
+              confirmation?.targetDisease ||
+              activeDiseaseName ||
+              result?.ayurvedicAnalysis.vyadhiVinischaya ||
+              'Diagnosed Condition';
+            const dd = result?.ayurvedicAnalysis.doshaDushya;
+            const ayurConf = confirmation?.ayurvedicConfirmation;
+            const nidanaItems = [
+              {
+                num: '01',
+                title: 'Hetu (Etiology / Triggers)',
+                body: dd
+                  ? `Aggravates ${dd.dosha} with involvement of ${dd.dushya}${dd.agni ? ` and ${dd.agni} derangement` : ''} due to Ahara-Vihara triggers specific to ${diseaseTitle}.`
+                  : `Dietary (Ahara), lifestyle (Vihara), and seasonal (Kala) factors provoking the dominant Dosha in ${diseaseTitle}.`,
+              },
+              {
+                num: '02',
+                title: 'Purvarupa (Premonitory Signs)',
+                body: dd?.srotas
+                  ? `Early mild prodromal symptoms during Sthana-Samshraya inside ${dd.srotas} prior to full manifestation of ${diseaseTitle}.`
+                  : `Subtle early warning signs appearing before full clinical expression of ${diseaseTitle}.`,
+              },
+              {
+                num: '03',
+                title: 'Rupa (Cardinal / Confirmatory Signs)',
+                body:
+                  ayurConf?.pratyatmaLakshana ||
+                  (ayurConf?.confirmatorySigns?.length
+                    ? ayurConf.confirmatorySigns.join('; ')
+                    : result?.ayurvedicAnalysis.shlokaReference?.meaning ||
+                      `Classical hallmark signs confirming ${diseaseTitle}.`),
+              },
+              {
+                num: '04',
+                title: 'Upashaya–Anupashaya (Therapeutic Trial)',
+                body:
+                  ayurConf?.therapeuticTrialConfirmation ||
+                  `Response to targeted ${diseaseTitle} Shamana/Shodhana therapy helps confirm the exact Dosha-Avastha and exclude mimics.`,
+              },
+              {
+                num: '05',
+                title: 'Samprapti (Pathogenesis)',
+                body: dd
+                  ? `Dosha: ${dd.dosha} → Dushya: ${dd.dushya} → Agni: ${dd.agni} → Srotas: ${dd.srotas}. ${result?.ayurvedicAnalysis.chikitsaSutra && result.ayurvedicAnalysis.chikitsaSutra !== 'NA' ? `Chikitsa Principle: ${result.ayurvedicAnalysis.chikitsaSutra}` : ''}`
+                  : `Sequential Shatkriyakala progression culminating in ${diseaseTitle}.`,
+                span: true,
+              },
+            ];
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-2">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-                    Classical Ayurvedic Criteria
-                  </div>
-                  <p className="text-slate-800 dark:text-slate-200 leading-relaxed">
-                    <span className="font-semibold">Pratyatma Lakshana:</span>{' '}
-                    {confirmation.ayurvedicConfirmation.pratyatmaLakshana}
-                  </p>
-                  {confirmation.ayurvedicConfirmation.confirmatorySigns?.length > 0 && (
-                    <ul className="list-disc pl-4 space-y-1 text-slate-600 dark:text-slate-300">
-                      {confirmation.ayurvedicConfirmation.confirmatorySigns.map((s, i) => (
-                        <li key={i}>{s}</li>
-                      ))}
-                    </ul>
-                  )}
-                  <p className="text-slate-700 dark:text-slate-300 pt-2 border-t border-slate-200 dark:border-slate-700">
-                    <span className="font-semibold">Upashaya (Therapeutic Trial):</span>{' '}
-                    {confirmation.ayurvedicConfirmation.therapeuticTrialConfirmation}
-                  </p>
+            return (
+              <section className="space-y-3">
+                <div className="flex items-center gap-2 pb-1.5 border-b border-slate-200 dark:border-slate-800">
+                  <BookOpen className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-800 dark:text-slate-200">
+                    1. Nidana Panchaka — {diseaseTitle}
+                  </h4>
                 </div>
-
-                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-2">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-sky-700 dark:text-sky-400">
-                    Modern Gold-Standard Criteria
-                  </div>
-                  <p className="text-slate-800 dark:text-slate-200 leading-relaxed">
-                    <span className="font-semibold">Diagnostic Standard:</span>{' '}
-                    {confirmation.modernConfirmation.goldStandardCriteria}
-                  </p>
-                  {confirmation.modernConfirmation.confirmatoryBiomarkers?.length > 0 && (
-                    <div className="pt-1">
-                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 block mb-1">
-                        Confirmatory Lab / Imaging Findings
-                      </span>
-                      <ul className="list-disc pl-4 space-y-1 text-slate-600 dark:text-slate-300">
-                        {confirmation.modernConfirmation.confirmatoryBiomarkers.map((b, i) => (
-                          <li key={i}>{b}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {confirmation.eliminationOfOtherConditions?.length > 0 && (
-                <div className="space-y-2.5 pt-2">
-                  <h5 className="text-[11px] font-semibold uppercase tracking-wider text-rose-700 dark:text-rose-400">
-                    Elimination of Competing Conditions
-                  </h5>
-                  <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                    {confirmation.eliminationOfOtherConditions.map((elim, idx) => (
-                      <div key={idx} className="p-3.5 bg-white dark:bg-slate-900 space-y-1">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <strong className="text-slate-900 dark:text-white text-xs">
-                            {elim.competingDisease}
-                          </strong>
-                          <span className="text-[11px] font-medium text-rose-700 dark:text-rose-400">
-                            Ruled out
-                          </span>
-                        </div>
-                        <p className="text-slate-600 dark:text-slate-300">
-                          <span className="font-medium text-slate-800 dark:text-slate-200">Overlap:</span>{' '}
-                          {elim.correlatedSymptoms}
-                        </p>
-                        <p className="text-rose-800 dark:text-rose-300">
-                          <span className="font-medium">Why excluded:</span> {elim.whyRuledOut}
-                        </p>
-                        <p className="text-slate-700 dark:text-slate-300">
-                          <span className="font-medium">Key differentiating test/sign:</span>{' '}
-                          {elim.distinguishingSignOrTest}
-                        </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  {nidanaItems.map((item) => (
+                    <div
+                      key={item.num}
+                      className={`p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/30 ${
+                        item.span ? 'sm:col-span-2' : ''
+                      }`}
+                    >
+                      <div className="flex items-baseline gap-2">
+                        <span className="font-mono text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                          {item.num}
+                        </span>
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {item.title}
+                        </span>
                       </div>
-                    ))}
-                  </div>
+                      <p className="text-slate-700 dark:text-slate-300 leading-relaxed mt-1 pl-6">
+                        {item.body}
+                      </p>
+                    </div>
+                  ))}
                 </div>
-              )}
-            </section>
-          )}
+              </section>
+            );
+          })()}
 
-          {/* Section 2: Nidana Panchaka */}
+          {/* Section 2: Vyavacchedaka Nidana (Concise Differentiating Guide) */}
           <section className="space-y-3">
             <div className="flex items-center gap-2 pb-1.5 border-b border-slate-200 dark:border-slate-800">
-              <BookOpen className="w-4 h-4 text-slate-600 dark:text-slate-400" />
+              <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
               <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-800 dark:text-slate-200">
-                2. Five Classical Pillars (Nidana Panchaka)
+                2. Vyavacchedaka Nidana (Short Differential Summary)
               </h4>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 text-xs">
-              {[
-                {
-                  num: '01',
-                  title: 'Hetu (Etiology)',
-                  body: 'Dietary (Ahara), lifestyle (Vihara), and seasonal (Kala) triggers provoking the dominant Dosha.',
-                },
-                {
-                  num: '02',
-                  title: 'Purvarupa (Premonitory Signs)',
-                  body: 'Early prodromal indicators during Sthana-Samshraya pointing to the vulnerable Srotas.',
-                },
-                {
-                  num: '03',
-                  title: 'Rupa & Pratyatma Lakshana',
-                  body: 'Hallmark signs such as prolonged morning stiffness in Amavata versus mechanical crepitus in Sandhivata.',
-                },
-                {
-                  num: '04',
-                  title: 'Upashaya–Anupashaya',
-                  body: 'Diagnostic trial response (e.g., dry Valuka Sweda relieves Amavata while oily Abhyanga worsens it).',
-                },
-                {
-                  num: '05',
-                  title: 'Samprapti (Pathogenesis)',
-                  body: 'Disease staging across Shatkriyakala and Srotodushti type (Sanga, Atipravritti, Siragranthi, Vimargagamana).',
-                  span: true,
-                },
-              ].map((item) => (
-                <div key={item.num} className={item.span ? 'sm:col-span-2 pt-1' : 'pt-1'}>
-                  <div className="flex items-baseline gap-2">
-                    <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400">
-                      {item.num}
-                    </span>
-                    <span className="font-semibold text-slate-900 dark:text-white">{item.title}</span>
-                  </div>
-                  <p className="text-slate-600 dark:text-slate-400 leading-relaxed mt-1 pl-6">
-                    {item.body}
-                  </p>
-                </div>
-              ))}
-            </div>
-          </section>
 
-          {/* Section 3: Competing Conditions */}
-          {competing.length > 0 && (
-            <section className="space-y-3">
-              <div className="flex items-center gap-2 pb-1.5 border-b border-slate-200 dark:border-slate-800">
-                <Layers className="w-4 h-4 text-slate-600 dark:text-slate-400" />
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-800 dark:text-slate-200">
-                  3. Rival Differential Conditions
-                </h4>
-              </div>
+            {confirmation?.eliminationOfOtherConditions?.length ? (
               <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                {competing.map((comp, idx) => (
-                  <div key={idx} className="p-4 bg-white dark:bg-slate-900 space-y-2">
+                {confirmation.eliminationOfOtherConditions.slice(0, 5).map((elim, idx) => (
+                  <div key={idx} className="px-3.5 py-2.5 bg-white dark:bg-slate-900 space-y-0.5">
                     <div className="flex items-baseline justify-between gap-2">
-                      <h5 className="font-semibold text-slate-900 dark:text-white">{comp.condition}</h5>
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400">{comp.category}</span>
+                      <strong className="text-slate-900 dark:text-white text-xs">
+                        vs. {elim.competingDisease}
+                      </strong>
+                      <span className="text-[10.5px] font-semibold text-rose-700 dark:text-rose-400">
+                        Ruled out
+                      </span>
                     </div>
-                    {comp.correlatedSymptoms && (
-                      <p className="text-slate-600 dark:text-slate-300">
-                        <span className="font-medium text-slate-800 dark:text-slate-200">Overlapping symptoms:</span>{' '}
-                        {comp.correlatedSymptoms}
-                      </p>
-                    )}
-                    {comp.whyNotThisCondition && (
-                      <p className="text-rose-700 dark:text-rose-400">
-                        <span className="font-medium">Why excluded:</span> {comp.whyNotThisCondition}
-                      </p>
-                    )}
                     <p className="text-slate-700 dark:text-slate-300">
-                      <span className="font-medium">Differentiating sign:</span> {comp.pratyatmaLakshana}
+                      <span className="font-semibold">Key difference:</span> {elim.distinguishingSignOrTest}
                     </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 text-[11px]">
-                      <div className="text-emerald-800 dark:text-emerald-300">
-                        <span className="font-semibold">Rule in:</span> {comp.ruleInPoints}
-                      </div>
-                      <div className="text-rose-800 dark:text-rose-300">
-                        <span className="font-semibold">Rule out:</span> {comp.ruleOutPoints}
-                      </div>
-                    </div>
+                    <p className="text-rose-800 dark:text-rose-300 text-[11px]">
+                      {elim.whyRuledOut}
+                    </p>
                   </div>
                 ))}
               </div>
+            ) : competing.length > 0 ? (
+              <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                {competing.slice(0, 5).map((comp, idx) => (
+                  <div key={idx} className="px-3.5 py-2.5 bg-white dark:bg-slate-900 space-y-0.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <strong className="text-slate-900 dark:text-white text-xs">
+                        vs. {comp.condition}
+                      </strong>
+                      <span className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                        {comp.category}
+                      </span>
+                    </div>
+                    <p className="text-slate-700 dark:text-slate-300">
+                      <span className="font-semibold">Key difference:</span> {comp.pratyatmaLakshana}
+                    </p>
+                    {comp.whyNotThisCondition && (
+                      <p className="text-rose-800 dark:text-rose-300 text-[11px]">
+                        {comp.whyNotThisCondition}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-slate-600 dark:text-slate-400">
+                Compare onset, diurnal pattern, aggravating/relieving factors (Upashaya–Anupashaya), and key modern biomarkers to rule out close mimics.
+              </p>
+            )}
+          </section>
+
+          {/* Section 3: Key Modern Confirmation (Concise) */}
+          {confirmation?.modernConfirmation && (
+            <section className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-sky-50/60 dark:bg-slate-800/30 space-y-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-sky-800 dark:text-sky-400">
+                Modern Diagnostic Standard
+              </div>
+              <p className="text-slate-800 dark:text-slate-200">
+                {confirmation.modernConfirmation.goldStandardCriteria}
+              </p>
+              {confirmation.modernConfirmation.confirmatoryBiomarkers?.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {confirmation.modernConfirmation.confirmatoryBiomarkers.map((b, i) => (
+                    <span
+                      key={i}
+                      className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-sky-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300"
+                    >
+                      {b}
+                    </span>
+                  ))}
+                </div>
+              )}
             </section>
           )}
 

@@ -41,11 +41,26 @@ const TeamPortalView = lazy(() =>
 const ConsultationView = lazy(() =>
   import('./components/ConsultationView').then((m) => ({ default: m.ConsultationView }))
 );
+const PrescriptionAiPage = lazy(() =>
+  import('./components/PrescriptionAiPage').then((m) => ({ default: m.PrescriptionAiPage }))
+);
 const MyAppointmentsView = lazy(() =>
   import('./components/PatientViews').then((m) => ({ default: m.MyAppointmentsView }))
 );
 const MyPrescriptionsView = lazy(() =>
   import('./components/PatientViews').then((m) => ({ default: m.MyPrescriptionsView }))
+);
+const MyMedicationsView = lazy(() =>
+  import('./components/PatientViews').then((m) => ({ default: m.MyMedicationsView }))
+);
+const HealthReportView = lazy(() =>
+  import('./components/PatientViews').then((m) => ({ default: m.HealthReportView }))
+);
+const AdminMedicineOrdersView = lazy(() =>
+  import('./components/AdminMedicineOrdersView').then((m) => ({ default: m.AdminMedicineOrdersView }))
+);
+const ContactFaqPage = lazy(() =>
+  import('./components/ContactFaqPage').then((m) => ({ default: m.ContactFaqPage }))
 );
 const ProfileView = lazy(() =>
   import('./components/PatientViews').then((m) => ({ default: m.ProfileView }))
@@ -65,19 +80,24 @@ const RouteLoadingFallback = (
 );
 
 function parseRouteFromPath(pathname: string, search = '', hash = ''): AppRoute {
-  const drMatch = pathname.match(/^\/dr\/([a-z0-9-]+)\/?$/i);
+  const cleanPath = (pathname || '/').replace(/\/+$/, '') || '/';
+  const params = new URLSearchParams(search);
+  const rxParam = params.get('rx')?.trim();
+  if (rxParam && /^[a-zA-Z0-9_-]+$/.test(rxParam)) {
+    return { view: 'view_prescription', prescriptionId: rxParam };
+  }
+  const drMatch = cleanPath.match(/^\/dr\/([a-z0-9-]+)$/i);
   if (drMatch && drMatch[1]) {
     return { view: 'doctor_profile', slug: drMatch[1].toLowerCase() };
   }
-  const teamMatch = pathname.match(/^\/team\/([a-z0-9-]+)\/?$/i);
+  const teamMatch = cleanPath.match(/^\/team\/([a-z0-9-]+)$/i);
   if (teamMatch && teamMatch[1]) {
     return { view: 'team_portal', slug: teamMatch[1].toLowerCase() };
   }
-  const rxMatch = pathname.match(/^\/rx\/([a-zA-Z0-9_-]+)\/?$/);
+  const rxMatch = cleanPath.match(/^\/rx\/([a-zA-Z0-9_-]+)$/);
   if (rxMatch && rxMatch[1]) {
     return { view: 'view_prescription', prescriptionId: rxMatch[1] };
   }
-  const params = new URLSearchParams(search);
   const drParam = params.get('dr')?.trim().toLowerCase();
   if (drParam && /^[a-z0-9-]+$/.test(drParam)) {
     return { view: 'doctor_profile', slug: drParam };
@@ -86,33 +106,41 @@ function parseRouteFromPath(pathname: string, search = '', hash = ''): AppRoute 
   if (teamParam && /^[a-z0-9-]+$/.test(teamParam)) {
     return { view: 'team_portal', slug: teamParam };
   }
-  const rxParam = params.get('rx')?.trim();
-  if (rxParam && /^[a-zA-Z0-9_-]+$/.test(rxParam)) {
-    return { view: 'view_prescription', prescriptionId: rxParam };
-  }
-  const cleanHash = hash.replace(/^#/, '');
-  const hashDrMatch = cleanHash.match(/^\/dr\/([a-z0-9-]+)\/?$/i);
+  const cleanHash = hash.replace(/^#/, '').replace(/\/+$/, '');
+  const hashDrMatch = cleanHash.match(/^\/dr\/([a-z0-9-]+)$/i);
   if (hashDrMatch && hashDrMatch[1]) {
     return { view: 'doctor_profile', slug: hashDrMatch[1].toLowerCase() };
   }
-  const hashTeamMatch = cleanHash.match(/^\/team\/([a-z0-9-]+)\/?$/i);
+  const hashTeamMatch = cleanHash.match(/^\/team\/([a-z0-9-]+)$/i);
   if (hashTeamMatch && hashTeamMatch[1]) {
     return { view: 'team_portal', slug: hashTeamMatch[1].toLowerCase() };
   }
-  const hashRxMatch = cleanHash.match(/^\/rx\/([a-zA-Z0-9_-]+)\/?$/);
+  const hashRxMatch = cleanHash.match(/^\/rx\/([a-zA-Z0-9_-]+)$/);
   if (hashRxMatch && hashRxMatch[1]) {
     return { view: 'view_prescription', prescriptionId: hashRxMatch[1] };
   }
-  if (pathname === '/find-doctor') return { view: 'find_doctor' };
-  if (pathname === '/join-doctor') return { view: 'join_doctor' };
-  if (pathname === '/checkout') return { view: 'checkout' };
-  if (pathname === '/my-appointments') return { view: 'my_appointments' };
-  if (pathname === '/my-prescriptions') return { view: 'my_prescriptions' };
-  if (pathname === '/profile') return { view: 'profile' };
-  if (pathname === '/doctor-inventory') return { view: 'doctor_inventory' };
-  if (pathname === '/doctor-team') return { view: 'doctor_team' };
-  if (pathname === '/privacy') return { view: 'privacy' };
-  if (pathname === '/terms') return { view: 'terms' };
+  if (cleanHash === '/prescription-ai') return { view: 'doctor_prescription_ai' };
+  if (cleanPath === '/find-doctor') return { view: 'find_doctor' };
+  if (cleanPath === '/join-doctor') return { view: 'join_doctor' };
+  if (cleanPath === '/checkout') return { view: 'checkout' };
+  if (cleanPath === '/my-appointments') return { view: 'my_appointments' };
+  if (cleanPath === '/my-prescriptions') return { view: 'my_prescriptions' };
+  if (cleanPath === '/medications') return { view: 'my_medications' };
+  if (cleanPath === '/health-report') {
+    return { view: 'health_report', bookingId: params.get('booking')?.trim() || undefined };
+  }
+  if (cleanPath === '/admin-medicine-orders') return { view: 'admin_medicine_orders' };
+  if (cleanPath === '/profile') return { view: 'profile' };
+  if (cleanPath === '/doctor-dashboard') return { view: 'doctor_dashboard' };
+  if (cleanPath === '/doctor-queue') return { view: 'doctor_queue' };
+  if (cleanPath === '/doctor-prescriptions') return { view: 'doctor_prescriptions' };
+  if (cleanPath === '/doctor-link') return { view: 'doctor_link' };
+  if (cleanPath === '/doctor-inventory') return { view: 'doctor_inventory' };
+  if (cleanPath === '/doctor-team') return { view: 'doctor_team' };
+  if (cleanPath === '/prescription-ai') return { view: 'doctor_prescription_ai' };
+  if (cleanPath === '/contact') return { view: 'contact' };
+  if (cleanPath === '/privacy') return { view: 'privacy' };
+  if (cleanPath === '/terms') return { view: 'terms' };
   return { view: 'home' };
 }
 
@@ -125,9 +153,22 @@ function pathForRoute(route: AppRoute): string {
   if (route.view === 'checkout') return '/checkout';
   if (route.view === 'my_appointments') return '/my-appointments';
   if (route.view === 'my_prescriptions') return '/my-prescriptions';
+  if (route.view === 'my_medications') return '/medications';
+  if (route.view === 'health_report') {
+    return route.bookingId
+      ? `/health-report?booking=${encodeURIComponent(route.bookingId)}`
+      : '/health-report';
+  }
+  if (route.view === 'admin_medicine_orders') return '/admin-medicine-orders';
   if (route.view === 'profile') return '/profile';
+  if (route.view === 'doctor_dashboard') return '/doctor-dashboard';
+  if (route.view === 'doctor_queue') return '/doctor-queue';
+  if (route.view === 'doctor_prescriptions') return '/doctor-prescriptions';
+  if (route.view === 'doctor_link') return '/doctor-link';
   if (route.view === 'doctor_inventory') return '/doctor-inventory';
   if (route.view === 'doctor_team') return '/doctor-team';
+  if (route.view === 'doctor_prescription_ai') return '/prescription-ai';
+  if (route.view === 'contact') return '/contact';
   if (route.view === 'privacy') return '/privacy';
   if (route.view === 'terms') return '/terms';
   return '/';
@@ -150,7 +191,8 @@ const AppShell: React.FC = () => {
   const navigate = useCallback((next: AppRoute) => {
     setRoute(next);
     const targetPath = pathForRoute(next);
-    if (window.location.pathname !== targetPath || window.location.search || window.location.hash) {
+    const currentFull = `${window.location.pathname}${window.location.search}`;
+    if (currentFull !== targetPath || window.location.hash) {
       window.history.pushState({}, '', targetPath);
     }
     if (next.view !== 'home' || !next.section) {
@@ -315,6 +357,24 @@ const AppShell: React.FC = () => {
         }
         return <MyPrescriptionsView />;
 
+      case 'my_medications':
+        if (!user) {
+          return requireSignInPrompt(
+            'Sign in to view medications',
+            'View your consultation-wise prescribed medicines and order on WhatsApp.'
+          );
+        }
+        return <MyMedicationsView />;
+
+      case 'health_report':
+        if (!user) {
+          return requireSignInPrompt(
+            'Sign in to view Health Report',
+            'Sign in with your Google account to manage your health profile, view reports, and upload prescribed lab report links.'
+          );
+        }
+        return <HealthReportView focusBookingId={route.bookingId} navigate={navigate} />;
+
       case 'view_prescription':
         if (!user) {
           return requireSignInPrompt(
@@ -333,10 +393,10 @@ const AppShell: React.FC = () => {
         if (!user) {
           return requireSignInPrompt(
             'Sign in to manage profile',
-            'Update your contact details, age, gender, and preferred language.'
+            'Update your contact details, health profile, and preferred language.'
           );
         }
-        return role === 'doctor' ? <DoctorProfileView /> : <ProfileView />;
+        return role === 'doctor' ? <DoctorProfileView /> : <HealthReportView navigate={navigate} />;
 
       case 'doctor_clinics':
         if (!user) {
@@ -426,6 +486,30 @@ const AppShell: React.FC = () => {
           );
         }
         return <DoctorTeamView doctor={doctorProfile} />;
+
+      case 'doctor_prescription_ai':
+        if (!user) {
+          return requireSignInPrompt(
+            'Doctor sign-in required',
+            'Sign in with Google to use Prescription AI for external patient diagnosis and prescription image generation.'
+          );
+        }
+        if (doctorProfile && doctorProfile.approvalStatus !== 'approved') {
+          return renderUnauthorized(
+            'Only approved doctors can open Prescription AI.'
+          );
+        }
+        if (!doctorProfile && role !== 'admin') {
+          return renderUnauthorized(
+            'Only approved doctors can open Prescription AI.'
+          );
+        }
+        return (
+          <PrescriptionAiPage
+            doctor={doctorProfile || undefined}
+            onBackToQueue={() => navigate({ view: 'doctor_queue' })}
+          />
+        );
 
       case 'consultation':
         if (!user || !doctorProfile || doctorProfile.approvalStatus !== 'approved') {
@@ -533,6 +617,23 @@ const AppShell: React.FC = () => {
             onOpenPayments={() => navigate({ view: 'admin_dashboard', tab: 'overview' })}
           />
         );
+
+      case 'admin_medicine_orders':
+        if (!user) {
+          return requireSignInPrompt(
+            'Admin sign-in required',
+            'Sign in with the ayurveez@gmail.com Google account to manage medicine orders.'
+          );
+        }
+        if (role !== 'admin') {
+          return renderUnauthorized(
+            'Only the Ayurveez Connect administrator (ayurveez@gmail.com) can access Medicine Orders.'
+          );
+        }
+        return <AdminMedicineOrdersView />;
+
+      case 'contact':
+        return <ContactFaqPage />;
 
       case 'privacy':
         return <LegalPage type="privacy" onBack={() => navigate({ view: 'home' })} />;

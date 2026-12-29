@@ -39,6 +39,8 @@ import {
   type InventorySlip,
   type InventorySlipLineItem,
   type MedicineItem,
+  type MedicineOrder,
+  type MedicineOrderStatus,
   type OnlineCallType,
   type PaymentQuote,
   type PayoutMethod,
@@ -65,7 +67,23 @@ function makeId(prefix: string): string {
 // -----------------------------------------------------------------------------
 export async function updateUserProfileFields(
   uid: string,
-  updates: Partial<Pick<UserProfile, 'displayName' | 'mobile' | 'age' | 'gender' | 'preferredLanguage'>>
+  updates: Partial<
+    Pick<
+      UserProfile,
+      | 'displayName'
+      | 'mobile'
+      | 'age'
+      | 'gender'
+      | 'address'
+      | 'bloodGroup'
+      | 'allergies'
+      | 'chronicConditions'
+      | 'heightCm'
+      | 'weightKg'
+      | 'emergencyContact'
+      | 'preferredLanguage'
+    >
+  >
 ): Promise<void> {
   const path = `users/${uid}`;
   try {
@@ -74,6 +92,19 @@ export async function updateUserProfileFields(
     if (updates.mobile !== undefined) clean.mobile = updates.mobile.trim().slice(0, 25);
     if (updates.age !== undefined && Number.isFinite(updates.age)) clean.age = Math.max(0, Math.min(120, Math.round(updates.age)));
     if (updates.gender !== undefined) clean.gender = updates.gender;
+    if (updates.address !== undefined) clean.address = updates.address.trim().slice(0, 400);
+    if (updates.bloodGroup !== undefined) clean.bloodGroup = updates.bloodGroup.trim().slice(0, 16);
+    if (updates.allergies !== undefined) clean.allergies = updates.allergies.trim().slice(0, 400);
+    if (updates.chronicConditions !== undefined) clean.chronicConditions = updates.chronicConditions.trim().slice(0, 500);
+    if (updates.heightCm !== undefined && Number.isFinite(updates.heightCm)) {
+      clean.heightCm = Math.max(0, Math.min(300, Math.round(updates.heightCm * 10) / 10));
+    }
+    if (updates.weightKg !== undefined && Number.isFinite(updates.weightKg)) {
+      clean.weightKg = Math.max(0, Math.min(400, Math.round(updates.weightKg * 10) / 10));
+    }
+    if (updates.emergencyContact !== undefined) {
+      clean.emergencyContact = updates.emergencyContact.trim().slice(0, 120);
+    }
     if (updates.preferredLanguage !== undefined) clean.preferredLanguage = updates.preferredLanguage;
     await updateDoc(doc(db, 'users', uid), clean);
   } catch (err) {
@@ -322,6 +353,8 @@ export async function updateDoctorScheduleAndClinics(
     phoneConsultationFee?: number;
     bio?: string;
     specialization?: string;
+    medicineFulfillmentMode?: 'ayurveez' | 'self';
+    publicWhatsappNumber?: string;
   }
 ): Promise<void> {
   const path = `doctors/${doctorId}`;
@@ -395,6 +428,12 @@ export async function updateDoctorScheduleAndClinics(
     }
     if (updates.specialization !== undefined) {
       clean.specialization = updates.specialization.slice(0, 160);
+    }
+    if (updates.medicineFulfillmentMode !== undefined) {
+      clean.medicineFulfillmentMode = updates.medicineFulfillmentMode === 'self' ? 'self' : 'ayurveez';
+    }
+    if (updates.publicWhatsappNumber !== undefined) {
+      clean.publicWhatsappNumber = updates.publicWhatsappNumber.replace(/\D/g, '').slice(-10);
     }
     await updateDoc(doc(db, 'doctors', doctorId), clean);
   } catch (err) {
@@ -1369,6 +1408,7 @@ export interface BookAppointmentInput {
   symptomDuration?: string;
   symptoms: string;
   medicalHistory: string;
+  driveRecordsUrl?: string;
   date: string;
   slot: string;
   consentGiven: boolean;
@@ -1531,6 +1571,9 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
           symptomDuration: (input.symptomDuration || '').trim().slice(0, 120),
           symptoms: input.symptoms.trim().slice(0, 1000),
           medicalHistory: input.medicalHistory.trim().slice(0, 1000),
+          ...(input.driveRecordsUrl?.trim() && /^https:\/\//i.test(input.driveRecordsUrl.trim())
+            ? { driveRecordsUrl: input.driveRecordsUrl.trim().slice(0, 500) }
+            : {}),
           consentGiven: true,
           date: input.date,
           slot: input.slot.trim().slice(0, 30),
@@ -2174,8 +2217,10 @@ export async function savePrescriptionRecord(payload: {
   appointment: Appointment;
   doctor: DoctorPublic;
   notes: string;
+  chiefComplaint?: string;
   diagnosis: string;
   medicines: MedicineItem[];
+  prescribedInvestigations?: string[];
   dietAdvice: string;
   lifestyleAdvice: string;
   aiDraftUsed: boolean;
@@ -2202,6 +2247,14 @@ export async function savePrescriptionRecord(payload: {
       duration: m.duration.trim().slice(0, 80),
     }));
 
+  const cleanInvestigations = (payload.prescribedInvestigations || [])
+    .map((x) => String(x || '').trim().slice(0, 160))
+    .filter(Boolean)
+    .slice(0, 20);
+  const cleanComplaint = (payload.chiefComplaint || payload.appointment.symptoms || '')
+    .trim()
+    .slice(0, 1000);
+
   const safeMedicosFields: Record<string, string> = {};
   if (typeof payload.prakriti === 'string' && payload.prakriti.trim()) {
     safeMedicosFields.prakriti = payload.prakriti.trim().slice(0, 120);
@@ -2227,6 +2280,10 @@ export async function savePrescriptionRecord(payload: {
     followUpFields.followUpDuration = payload.followUpDuration.trim().slice(0, 60);
   }
 
+  const extraClinicalFields: Record<string, unknown> = {};
+  if (cleanComplaint) extraClinicalFields.chiefComplaint = cleanComplaint;
+  if (cleanInvestigations.length > 0) extraClinicalFields.prescribedInvestigations = cleanInvestigations;
+
   try {
     if (payload.existingId) {
       await updateDoc(rxRef, {
@@ -2236,6 +2293,7 @@ export async function savePrescriptionRecord(payload: {
         dietAdvice: payload.dietAdvice.trim().slice(0, 1500),
         lifestyleAdvice: payload.lifestyleAdvice.trim().slice(0, 1500),
         aiDraftUsed: payload.aiDraftUsed,
+        ...extraClinicalFields,
         ...safeMedicosFields,
         ...followUpFields,
         status: payload.status,
@@ -2273,6 +2331,7 @@ export async function savePrescriptionRecord(payload: {
       dietAdvice: payload.dietAdvice.trim().slice(0, 1500),
       lifestyleAdvice: payload.lifestyleAdvice.trim().slice(0, 1500),
       aiDraftUsed: payload.aiDraftUsed,
+      ...extraClinicalFields,
       ...safeMedicosFields,
       ...followUpFields,
       status: payload.status,
@@ -2329,7 +2388,17 @@ export async function requestAiSuggestion(input: {
 export async function triggerPrescriptionEmail(
   patientEmail: string,
   prescription: Prescription,
-  patientMessage = ''
+  patientMessage = '',
+  extras?: {
+    doctorSlug?: string;
+    bookingId?: string;
+    followUpDuration?: string;
+    followUpDate?: string;
+    prescriptionUrl?: string;
+    investigations?: string[];
+    chiefComplaint?: string;
+    healthReportUrl?: string;
+  }
 ): Promise<{ sent: boolean; configured: boolean; message: string }> {
   try {
     const res = await fetch('/api/send-prescription-email', {
@@ -2345,15 +2414,23 @@ export async function triggerPrescriptionEmail(
         doctorDegree: prescription.doctorDegree,
         doctorRegNumber: prescription.doctorRegNumber,
         doctorStateCouncil: prescription.doctorStateCouncil || '',
+        doctorSlug: extras?.doctorSlug || '',
+        bookingId: extras?.bookingId || prescription.appointmentId || '',
         clinicName: prescription.clinicName || '',
         clinicAddress: prescription.clinicAddress || '',
         clinicPhone: prescription.clinicPhone || '',
         date: prescription.date,
+        chiefComplaint: extras?.chiefComplaint || prescription.chiefComplaint || '',
         diagnosis: prescription.diagnosis,
         notes: prescription.notes || '',
         medicines: prescription.medicines,
+        investigations: extras?.investigations || prescription.prescribedInvestigations || [],
+        healthReportUrl: extras?.healthReportUrl || '',
         dietAdvice: prescription.dietAdvice || '',
         lifestyleAdvice: prescription.lifestyleAdvice || '',
+        followUpDuration: extras?.followUpDuration || '',
+        followUpDate: extras?.followUpDate || '',
+        prescriptionUrl: extras?.prescriptionUrl || '',
         patientMessage: patientMessage.trim().slice(0, 1000),
       }),
     });
@@ -3081,3 +3158,333 @@ export async function deleteDoctorTeamPayment(
     handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
+
+// -----------------------------------------------------------------------------
+// Patient Investigation Reports (max 3 Google Drive URLs per appointment)
+// -----------------------------------------------------------------------------
+export async function saveInvestigationReportsForAppointment(
+  appointmentId: string,
+  urls: string[]
+): Promise<string[]> {
+  const clean = urls
+    .map((u) => u.trim())
+    .filter((u) => /^https:\/\/\S+/i.test(u))
+    .slice(0, 3)
+    .map((u) => u.slice(0, 500));
+
+  if (clean.length === 0) {
+    throw new Error('Please enter at least one valid https:// Google Drive link.');
+  }
+
+  const path = `appointments/${appointmentId}`;
+  try {
+    await updateDoc(doc(db, 'appointments', appointmentId), {
+      investigationReportUrls: clean,
+      investigationReportsUploadedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return clean;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Patient Reschedule Appointment (>= 3 hours prior, same doctor, atomic lock)
+// -----------------------------------------------------------------------------
+export async function rescheduleAppointmentByPatient(input: {
+  appointment: Appointment;
+  newDate: string;
+  newSlot: string;
+}): Promise<Appointment> {
+  const { appointment, newDate, newSlot } = input;
+  const cleanSlot = newSlot.trim().slice(0, 30);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(newDate) || !cleanSlot) {
+    throw new Error('Please select a valid date and time slot.');
+  }
+  const newLockId = buildLockId(appointment.doctorId, newDate, cleanSlot);
+  if (newLockId === appointment.lockId) {
+    return appointment;
+  }
+
+  const aptRef = doc(db, 'appointments', appointment.appointmentId);
+  const newLockRef = doc(db, 'slot_locks', newLockId);
+  const path = `appointments/${appointment.appointmentId}`;
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const existingLock = await tx.get(newLockRef);
+      if (existingLock.exists()) {
+        throw new Error('This time slot is already booked. Please choose another available slot.');
+      }
+      const now = serverTimestamp();
+      tx.set(newLockRef, {
+        doctorId: appointment.doctorId,
+        date: newDate,
+        slot: cleanSlot,
+        active: true,
+        createdAt: now,
+      });
+      const prevStamp = `${appointment.date} ${appointment.slot}`.slice(0, 60);
+      tx.update(aptRef, {
+        date: newDate,
+        slot: cleanSlot,
+        lockId: newLockId,
+        rescheduledFrom: prevStamp,
+        updatedAt: now,
+      });
+      return {
+        ...appointment,
+        date: newDate,
+        slot: cleanSlot,
+        lockId: newLockId,
+        rescheduledFrom: prevStamp,
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Free Follow-up Booking (within doctor-suggested duration, same mode, ₹0 fee)
+// -----------------------------------------------------------------------------
+export interface FreeFollowUpBookingInput {
+  doctor: DoctorPublic;
+  clinic: ClinicInfo | null;
+  previousAppointment: Appointment;
+  patientId: string;
+  patientName: string;
+  patientEmail: string;
+  patientMobile: string;
+  whatsappNumber: string;
+  patientAge: number;
+  patientGender: 'Female' | 'Male' | 'Other';
+  symptoms: string;
+  medicalHistory?: string;
+  date: string;
+  slot: string;
+}
+
+export async function bookFreeFollowUpAppointment(
+  input: FreeFollowUpBookingInput
+): Promise<Appointment> {
+  const cleanWhatsapp = input.whatsappNumber.replace(/\D/g, '').slice(-10);
+  if (cleanWhatsapp.length !== 10) {
+    throw new Error('Please provide a valid 10-digit WhatsApp number.');
+  }
+  const mode: ConsultationMode = input.previousAppointment.consultationMode || 'online';
+  const appointmentId = makeId('fu');
+  const lockId = buildLockId(input.doctor.doctorId, input.date, input.slot);
+  const aptRef = doc(db, 'appointments', appointmentId);
+  const lockRef = doc(db, 'slot_locks', lockId);
+  const path = `appointments/${appointmentId}`;
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const existingLock = await tx.get(lockRef);
+      if (existingLock.exists()) {
+        throw new Error('This time slot has just been booked. Please select another slot.');
+      }
+      const now = serverTimestamp();
+      tx.set(lockRef, {
+        doctorId: input.doctor.doctorId,
+        date: input.date,
+        slot: input.slot.trim().slice(0, 30),
+        active: true,
+        createdAt: now,
+      });
+
+      const isClinic = (mode === 'clinic' || mode === 'panchkarma') && Boolean(input.clinic);
+      const record: Record<string, unknown> = {
+        appointmentId,
+        bookingId: appointmentId,
+        lockId,
+        doctorId: input.doctor.doctorId,
+        doctorName: input.doctor.name.trim().slice(0, 120),
+        doctorSlug: input.doctor.slug,
+        consultationMode: mode,
+        ...(mode === 'online' && input.previousAppointment.onlineCallType
+          ? { onlineCallType: input.previousAppointment.onlineCallType }
+          : {}),
+        clinicName: isClinic ? input.clinic!.name.trim().slice(0, 160) : '',
+        clinicAddress: isClinic ? input.clinic!.address.trim().slice(0, 300) : '',
+        clinicPhone: isClinic ? (input.clinic!.phone || '').trim().slice(0, 40) : '',
+        patientId: input.patientId,
+        patientName: input.patientName.trim().slice(0, 120),
+        patientEmail: input.patientEmail.trim().toLowerCase().slice(0, 200),
+        patientMobile: (input.patientMobile || cleanWhatsapp).trim().slice(0, 25),
+        whatsappNumber: cleanWhatsapp,
+        messageConsent: true,
+        patientAge: Math.max(0, Math.min(120, Math.round(input.patientAge))),
+        patientGender: input.patientGender,
+        visitType: 'follow_up',
+        isFreeFollowUp: true,
+        followUpOfAppointmentId: input.previousAppointment.appointmentId,
+        symptomDuration: '',
+        symptoms: (input.symptoms.trim() || `Follow-up of ${input.previousAppointment.bookingId || input.previousAppointment.appointmentId}`).slice(0, 1000),
+        medicalHistory: (input.medicalHistory || '').trim().slice(0, 1000),
+        consentGiven: true,
+        date: input.date,
+        slot: input.slot.trim().slice(0, 30),
+        status: 'confirmed' as AppointmentStatus,
+        consultationLink: '',
+        paymentStatus: 'verified',
+        consultationFee: 0,
+        platformFeePct: 0,
+        platformFee: 0,
+        roundUpDiff: 0,
+        discountPaise: 0,
+        discountAmount: 0,
+        uniquePaise: 0,
+        matchingAmount: 0,
+        totalPayable: 0,
+        amountPaise: 0,
+        paymentSubmittedAt: now,
+        paymentVerifiedAt: now,
+        verificationEmailStatus: 'not_sent',
+        rejectionEmailStatus: 'not_sent',
+        payoutStatus: 'unpaid',
+        payoutAmount: 0,
+        payoutReference: '',
+        payoutDate: '',
+        createdAt: now,
+        updatedAt: now,
+      };
+      tx.set(aptRef, record);
+      return record as unknown as Appointment;
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Admin Medicine Orders (from prescriptions across all patients)
+// -----------------------------------------------------------------------------
+export async function listAllApprovedPrescriptionsForAdmin(): Promise<Prescription[]> {
+  const path = 'prescriptions';
+  try {
+    const q = query(
+      collection(db, path),
+      where('status', '==', 'approved'),
+      limit(200)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as Prescription)
+      .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function listMedicineOrdersForAdmin(): Promise<MedicineOrder[]> {
+  const path = 'medicine_orders';
+  try {
+    const q = query(collection(db, path), limit(200));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as MedicineOrder);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function listPatientMedicineOrders(patientId: string): Promise<MedicineOrder[]> {
+  const path = 'medicine_orders';
+  try {
+    const q = query(
+      collection(db, path),
+      where('patientId', '==', patientId),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as MedicineOrder);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function saveMedicineOrder(input: {
+  orderId: string;
+  prescriptionId: string;
+  appointmentId: string;
+  bookingId?: string;
+  patientId: string;
+  patientName: string;
+  patientPhone?: string;
+  patientEmail?: string;
+  doctorId: string;
+  doctorName: string;
+  doctorSlug?: string;
+  diagnosis?: string;
+  medicines: MedicineItem[];
+  mrpAmount: number;
+  discountAmount: number;
+  finalAmount: number;
+  paymentUrl?: string;
+  trackingNumber?: string;
+  trackingUrl?: string;
+  courierName?: string;
+  adminNote?: string;
+  status: MedicineOrderStatus;
+}): Promise<MedicineOrder> {
+  const path = `medicine_orders/${input.orderId}`;
+  const cleanMeds = (input.medicines || [])
+    .filter((m) => m.name?.trim())
+    .slice(0, 20)
+    .map((m) => ({
+      name: m.name.trim().slice(0, 120),
+      dose: (m.dose || '').trim().slice(0, 80),
+      timing: (m.timing || '').trim().slice(0, 80),
+      duration: (m.duration || '').trim().slice(0, 80),
+    }));
+  const record: Record<string, unknown> = {
+    orderId: input.orderId.trim().slice(0, 128),
+    prescriptionId: input.prescriptionId.trim().slice(0, 128),
+    appointmentId: input.appointmentId.trim().slice(0, 128),
+    bookingId: (input.bookingId || input.appointmentId || '').trim().slice(0, 80),
+    patientId: input.patientId.trim().slice(0, 128),
+    patientName: input.patientName.trim().slice(0, 120),
+    patientPhone: (input.patientPhone || '').trim().slice(0, 25),
+    patientEmail: (input.patientEmail || '').trim().slice(0, 200),
+    doctorId: input.doctorId.trim().slice(0, 128),
+    doctorName: input.doctorName.trim().slice(0, 120),
+    doctorSlug: (input.doctorSlug || '').trim().slice(0, 100),
+    diagnosis: (input.diagnosis || '').trim().slice(0, 400),
+    medicines: cleanMeds,
+    mrpAmount: Math.max(0, Math.min(1000000, Math.round((Number(input.mrpAmount) || 0) * 100) / 100)),
+    discountAmount: Math.max(0, Math.min(1000000, Math.round((Number(input.discountAmount) || 0) * 100) / 100)),
+    finalAmount: Math.max(0, Math.min(1000000, Math.round((Number(input.finalAmount) || 0) * 100) / 100)),
+    paymentUrl: (input.paymentUrl || '').trim().slice(0, 1000),
+    trackingNumber: (input.trackingNumber || '').trim().slice(0, 120),
+    trackingUrl: (input.trackingUrl || '').trim().slice(0, 500),
+    courierName: (input.courierName || '').trim().slice(0, 100),
+    adminNote: (input.adminNote || '').trim().slice(0, 500),
+    status: input.status,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const ref = doc(db, 'medicine_orders', input.orderId);
+    const existing = await getDoc(ref);
+    if (!existing.exists()) {
+      record.createdAt = serverTimestamp();
+    }
+    await setDoc(ref, record, { merge: true });
+    return record as unknown as MedicineOrder;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function getUserProfileById(uid: string): Promise<UserProfile | null> {
+  if (!uid) return null;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    return snap.exists() ? (snap.data() as UserProfile) : null;
+  } catch {
+    return null;
+  }
+}
+

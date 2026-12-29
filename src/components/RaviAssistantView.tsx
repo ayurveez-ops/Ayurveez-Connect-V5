@@ -29,11 +29,15 @@ import {
   ExternalLink,
   Eye,
   Lock,
+  Mail,
+  Plus,
 } from 'lucide-react';
 import {
   AYURVEEZ_MEDICATIONS_STORE_URL,
+  buildDoctorPrescriptionLink,
   buildPatientMedicationWhatsAppUrl,
   formatConsultationModeLabel,
+  isSafeHttpsUrl,
   type ConsultationMode,
 } from '../lib/types';
 import {
@@ -44,6 +48,7 @@ import {
   runAdaptiveDiagnosticInterview,
   type AIShlokaSearchResult,
   type DiagnosticCandidate,
+  type DiagnosticLanguage,
   type DiagnosticQAHistoryItem,
   type DiagnosticQuestionItem,
   type InvestigationReferenceGuide,
@@ -54,7 +59,11 @@ import { CLINICAL_DISEASE_PRESETS } from '../data/clinicalDiseasePresets';
 import { PrakritiAssessmentModal, type PrakritiAssessmentResult } from './PrakritiAssessmentModal';
 import { PrescriptionPadView, type PrescriptionDoctorInfo } from './PrescriptionPadView';
 import { DifferentialDiagnosisModal } from './DifferentialDiagnosisModal';
-import type { SavedPrescriptionRecord } from '../utils/prescriptionArchive';
+import {
+  formatShortDiagnosis,
+  type SavedPrescriptionRecord,
+} from '../utils/prescriptionArchive';
+import { saveDiagnosticFlowUpdate } from '../lib/diagnosticFlowCache';
 
 export interface MedicosInitialPatient {
   name?: string;
@@ -75,6 +84,7 @@ export interface MedicosInitialPatient {
   weightKg?: number;
   heightCm?: number;
   bmi?: number;
+  driveRecordsUrl?: string;
 }
 
 function detectPresetAndDiseaseFromPatient(rawSymptoms?: string): {
@@ -131,6 +141,7 @@ export interface MedicosPrescriptionActionPayload {
   patientPrakriti: string;
   patientAgni: string;
   patientKostha: string;
+  chiefComplaint?: string;
   diseaseInput: string;
   selectedAcharya: string;
   confirmedMedicines: Record<string, boolean>;
@@ -204,8 +215,21 @@ export interface MedicosAssistantViewProps {
   hideHeading?: boolean;
   followUpSlot?: React.ReactNode;
   followUpDurationLabel?: string;
+  followUpDateIso?: string;
+  doctorSlug?: string;
+  bookingId?: string;
+  prescriptionId?: string;
   patientEmailNote?: string;
+  onPatientEmailNoteChange?: (note: string) => void;
+  patientEmailAddress?: string;
+  onSendPatientEmail?: (
+    payload: MedicosPrescriptionActionPayload | null,
+    note: string
+  ) => void | Promise<void>;
+  sendEmailBusy?: boolean;
   patientPhoneForWhatsApp?: string;
+  medicineFulfillmentMode?: 'ayurveez' | 'self';
+  doctorWhatsapp?: string;
 }
 
 export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
@@ -229,8 +253,18 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
   hideHeading = false,
   followUpSlot,
   followUpDurationLabel,
+  followUpDateIso,
+  doctorSlug,
+  bookingId,
+  prescriptionId,
   patientEmailNote,
+  onPatientEmailNoteChange,
+  patientEmailAddress,
+  onSendPatientEmail,
+  sendEmailBusy = false,
   patientPhoneForWhatsApp,
+  medicineFulfillmentMode = 'ayurveez',
+  doctorWhatsapp = '',
 }) => {
   const isCheckupMode = Boolean(initialPatient || initialSnapshot);
 
@@ -392,6 +426,18 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
     Boolean(initialSnapshot)
   );
   const [pathyMode, setPathyMode] = useState<PathyMode>('both');
+  const [diagnosticEntryMode, setDiagnosticEntryMode] = useState<'questionnaire' | 'skip'>('questionnaire');
+  const [questionnaireLanguage, setQuestionnaireLanguage] = useState<DiagnosticLanguage>('en');
+  const [showManualDiagnosisPanel, setShowManualDiagnosisPanel] = useState<boolean>(false);
+  const [showPatientFormDetails, setShowPatientFormDetails] = useState<boolean>(false);
+  const [showClinicalSuggestionInfo, setShowClinicalSuggestionInfo] = useState<boolean>(false);
+  const [showSelectedAuthority, setShowSelectedAuthority] = useState<boolean>(false);
+  const [showDiseaseShloka, setShowDiseaseShloka] = useState<boolean>(false);
+  const [showChikitsaShlokas, setShowChikitsaShlokas] = useState<boolean>(false);
+  const [showSection3DDx, setShowSection3DDx] = useState<boolean>(false);
+  const [localShareNote, setLocalShareNote] = useState<string>('');
+  const [refreshingFollowUpIdx, setRefreshingFollowUpIdx] = useState<number | null>(null);
+  const [archivedFeedback, setArchivedFeedback] = useState<boolean>(false);
   const [interviewRound, setInterviewRound] = useState<number>(1);
   const [interviewQuestions, setInterviewQuestions] = useState<DiagnosticQuestionItem[]>([]);
   const [interviewHistory, setInterviewHistory] = useState<DiagnosticQAHistoryItem[]>([]);
@@ -400,6 +446,7 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
   const [primaryCandidate, setPrimaryCandidate] = useState<DiagnosticCandidate | null>(null);
   const [readyForDiagnosis, setReadyForDiagnosis] = useState<boolean>(false);
   const [interviewLiveAI, setInterviewLiveAI] = useState<boolean>(true);
+  const [interviewSource, setInterviewSource] = useState<'live_ai' | 'cached_flow' | 'offline'>('live_ai');
   const [interviewError, setInterviewError] = useState<string | null>(null);
   const [isLoadingNextRound, setIsLoadingNextRound] = useState<boolean>(false);
   const [selectedOptionsMap, setSelectedOptionsMap] = useState<Record<string, string[]>>({});
@@ -407,10 +454,69 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
   const [showAnsweredHistory, setShowAnsweredHistory] = useState<boolean>(false);
   const [askedQuestionTrail, setAskedQuestionTrail] = useState<DiagnosticQuestionItem[]>([]);
   const [questionStepIndex, setQuestionStepIndex] = useState<number>(0);
-  const [estimatedTotalSteps, setEstimatedTotalSteps] = useState<number>(6);
+  const [estimatedTotalSteps, setEstimatedTotalSteps] = useState<number>(5);
   const [interviewExhausted, setInterviewExhausted] = useState<boolean>(false);
   const [revealKashyapaForAdult, setRevealKashyapaForAdult] = useState<boolean>(false);
   const [isDDxModalOpen, setIsDDxModalOpen] = useState(false);
+
+  // Track AI-suggested baseline disease so "Manual Diagnosis" button shows ONLY after doctor edits it
+  const [aiBaselineDisease, setAiBaselineDisease] = useState<string>(() => {
+    const initialSuggested =
+      initialSnapshot?.diseaseInput ||
+      savedMedicsDraft.diseaseInput ||
+      (isCheckupMode ? '' : 'Amavata (Rheumatoid Arthritis)');
+    return initialSuggested.trim();
+  });
+  const [showDiagnosisReasoning, setShowDiagnosisReasoning] = useState<boolean>(false);
+
+  // Inline click-to-edit state (no extra Edit button)
+  const [editingShamana, setEditingShamana] = useState<{
+    idx: number;
+    origName: string;
+    field: 'medicineName' | 'dosage' | 'anupana' | 'timing';
+    value: string;
+  } | null>(null);
+  const [editingModern, setEditingModern] = useState<{
+    idx: number;
+    origName: string;
+    field: 'genericName' | 'standardRegimen';
+    value: string;
+  } | null>(null);
+
+  // Custom "+" add forms for Shamana, Panchakarma, Investigation, and Modern Medicine
+  const [showAddShamana, setShowAddShamana] = useState(false);
+  const [newShamana, setNewShamana] = useState({ medicineName: '', dosage: '', anupana: '', timing: '' });
+  const [showAddShodhana, setShowAddShodhana] = useState(false);
+  const [newShodhana, setNewShodhana] = useState({ procedure: '', details: '' });
+  const [showAddInvestigation, setShowAddInvestigation] = useState(false);
+  const [newInvestigation, setNewInvestigation] = useState({ testName: '', diagnosticPurpose: '' });
+  const [showAddModern, setShowAddModern] = useState(false);
+  const [newModern, setNewModern] = useState({ genericName: '', dosage: '', timing: '' });
+
+  // Staged questionnaire tracking (Q1-Q2 -> Q3-Q4 -> Q5-Q6 optional)
+  const [questionStage, setQuestionStage] = useState<1 | 2 | 3>(1);
+  const q2UpdatedFromQ1Ref = useRef<boolean>(false);
+
+  const effectiveShareNote = onPatientEmailNoteChange
+    ? (patientEmailNote ?? '')
+    : localShareNote;
+  const setEffectiveShareNote = (val: string) => {
+    if (onPatientEmailNoteChange) onPatientEmailNoteChange(val);
+    else setLocalShareNote(val);
+  };
+
+  useEffect(() => {
+    if (!showManualDiagnosisPanel) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowManualDiagnosisPanel(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showManualDiagnosisPanel]);
+
+  useEffect(() => {
+    setArchivedFeedback(false);
+  }, [medicsResult, diseaseInput]);
   const didMountSyncRef = useRef(false);
   const symptomsTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -570,8 +676,113 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
         setSelectedAcharya(firstDirect);
       }
     }
+
+    // Show AI-suggested disease in Disease / Vyadhi Name field right away on checkup open
+    if (isCheckupMode && !diseaseInput.trim() && medicsResult.ayurvedicAnalysis.vyadhiVinischaya) {
+      const suggested = medicsResult.ayurvedicAnalysis.vyadhiVinischaya.trim();
+      setDiseaseInput(suggested);
+      setAiBaselineDisease(suggested);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const findMatchingPresetId = (rawText: string): string => {
+    const cleaned = rawText.trim().toLowerCase();
+    if (cleaned.length < 3) return '';
+    const exact = CLINICAL_DISEASE_PRESETS.find((p) => {
+      const pName = p.name.toLowerCase();
+      const pShort = pName.split('(')[0].trim();
+      const pAyu = (p.ayurvedicName || '').toLowerCase().split('(')[0].trim();
+      const pMod = (p.modernName || '').toLowerCase().split('(')[0].trim();
+      return (
+        pName === cleaned ||
+        (pShort.length >= 3 && pShort === cleaned) ||
+        (pAyu.length >= 3 && pAyu === cleaned) ||
+        (pMod.length >= 3 && pMod === cleaned)
+      );
+    });
+    if (exact) return exact.id;
+    const partial = CLINICAL_DISEASE_PRESETS.find((p) => {
+      const pName = p.name.toLowerCase();
+      const pShort = pName.split('(')[0].trim();
+      const pMod = (p.modernName || '').toLowerCase().split('(')[0].trim();
+      return (
+        pName.includes(cleaned) ||
+        (pShort.length >= 4 && cleaned.includes(pShort)) ||
+        (pMod.length >= 4 && cleaned.includes(pMod))
+      );
+    });
+    return partial?.id || '';
+  };
+
+  const handleManualDiseaseChange = (value: string) => {
+    setDiseaseInput(value);
+    const matchedId = findMatchingPresetId(value);
+    setSelectedPresetId(matchedId);
+  };
+
+  const handleProceedManualDiagnosis = () => {
+    const trimmed = diseaseInput.trim();
+    const matchedId = selectedPresetId || findMatchingPresetId(trimmed);
+    const matchedPreset = matchedId
+      ? CLINICAL_DISEASE_PRESETS.find((d) => d.id === matchedId)
+      : undefined;
+
+    if (!trimmed && !matchedPreset) {
+      showNotice(
+        'error',
+        'Please enter a disease name or select one from the 70 Diseases A-Z preset list.'
+      );
+      return;
+    }
+
+    const finalName = matchedPreset?.name || trimmed;
+    setDiseaseInput(finalName);
+    setSelectedPresetId(matchedPreset?.id || '');
+    setAiShlokaQuery(finalName);
+    setActiveShlokaIndex(0);
+    setActiveDiseaseShlokaIndex(0);
+    setShowPrescriptionPad(false);
+
+    const instantRes = getInstantClinicalAnalysis({
+      diseaseName: finalName,
+      symptoms: symptomsInput.trim() || matchedPreset?.symptoms || '',
+      duration: durationInput.trim() || undefined,
+      notes: notesInput.trim() || undefined,
+      patientAge: Number(patientAge) || 38,
+      patientGender: patientGender || 'Female',
+      prakriti: patientPrakriti
+        ? `${patientPrakriti}${patientAgni ? ` (Agni: ${patientAgni}${patientKostha ? `, Kostha: ${patientKostha}` : ''})` : ''}`
+        : undefined,
+      agni: patientAgni || undefined,
+      kostha: patientKostha || undefined,
+    });
+    setMedicsResult(instantRes);
+    initializeChecksFromResult(instantRes);
+
+    let targetAcharya = selectedAcharya;
+    if (
+      selectedAcharya !== 'all' &&
+      instantRes.ayurvedicAnalysis.acharyaProtocols &&
+      instantRes.ayurvedicAnalysis.acharyaProtocols[selectedAcharya]?.isDirectlyMentioned === false
+    ) {
+      const firstDirect = Object.keys(instantRes.ayurvedicAnalysis.acharyaProtocols).find(
+        (k) => instantRes.ayurvedicAnalysis.acharyaProtocols?.[k]?.isDirectlyMentioned
+      );
+      if (firstDirect) {
+        targetAcharya = firstDirect;
+        setSelectedAcharya(firstDirect);
+      }
+    }
+    if (targetAcharya !== 'all') {
+      void handleSearchShlokaWithAI(finalName, targetAcharya);
+    }
+
+    setHasTriggeredDiagnosis(true);
+    setWorkspaceStep('diagnosis');
+    setPrashnaRefreshedBanner(`Manual diagnosis applied: ${formatShortDiagnosis(finalName, undefined, durationInput)}`);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const handleSelectPreset = (presetId: string) => {
     setSelectedPresetId(presetId);
@@ -580,10 +791,6 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
     if (p) {
       setDiseaseInput(p.name);
       setAiShlokaQuery(p.name);
-      setSymptomsInput('');
-      setDurationInput('');
-      setNotesInput('');
-      setPatientAge('');
       setPrashnaAnswers({});
       setAdditionalPrashnaNote('');
       setPrashnaRefreshedBanner(null);
@@ -593,7 +800,11 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
 
       const instantRes = getInstantClinicalAnalysis({
         diseaseName: p.name,
-        symptoms: p.symptoms,
+        symptoms: symptomsInput.trim() || p.symptoms,
+        duration: durationInput.trim() || undefined,
+        notes: notesInput.trim() || undefined,
+        patientAge: Number(patientAge) || 38,
+        patientGender: patientGender || 'Female',
         prakriti: patientPrakriti
           ? `${patientPrakriti}${patientAgni ? ` (Agni: ${patientAgni}${patientKostha ? `, Kostha: ${patientKostha}` : ''})` : ''}`
           : undefined,
@@ -827,21 +1038,95 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
   };
 
   const toggleOptionForQuestion = (qId: string, opt: string) => {
-    setSelectedOptionsMap((prev) => {
-      const cur = prev[qId] || [];
-      const exists = cur.includes(opt);
-      return {
-        ...prev,
-        [qId]: exists ? cur.filter((x) => x !== opt) : [...cur, opt],
-      };
-    });
+    const cur = selectedOptionsMap[qId] || [];
+    const exists = cur.includes(opt);
+    const nextList = exists ? cur.filter((x) => x !== opt) : [...cur, opt];
+    const nextMap = { ...selectedOptionsMap, [qId]: nextList };
+    setSelectedOptionsMap(nextMap);
+
+    // Deterministic ONE-TIME update: after answering Q1 (idx 0) in Stage 1, update Q2 ONCE if still unanswered
+    const qIdx = askedQuestionTrail.findIndex((item) => item.id === qId);
+    if (
+      qIdx === 0 &&
+      askedQuestionTrail.length >= 2 &&
+      !q2UpdatedFromQ1Ref.current &&
+      nextList.length > 0
+    ) {
+      const q2 = askedQuestionTrail[1];
+      const q2AlreadyAnswered =
+        (nextMap[q2.id]?.length || 0) > 0 || (customAnswerMap[q2.id] || '').trim().length > 0;
+      if (!q2AlreadyAnswered) {
+        q2UpdatedFromQ1Ref.current = true;
+        const firstHistory: DiagnosticQAHistoryItem[] = [
+          {
+            round: 1,
+            question: askedQuestionTrail[0].question,
+            answer: nextList.join('; '),
+            pathy: askedQuestionTrail[0].pathy,
+          },
+        ];
+        void refreshSubsequentQuestions(0, firstHistory);
+      }
+    }
+  };
+
+  const refreshSubsequentQuestions = async (
+    afterIndex: number,
+    historyUpToHere: DiagnosticQAHistoryItem[]
+  ) => {
+    setRefreshingFollowUpIdx(afterIndex);
+    try {
+      const prakritiSummary = patientPrakriti
+        ? `${patientPrakriti}${patientAgni ? ` (Agni: ${patientAgni}${patientKostha ? `, Kostha: ${patientKostha}` : ''})` : ''}`
+        : undefined;
+      const resp = await runAdaptiveDiagnosticInterview({
+        patientAge: patientAge ? Number(patientAge) || patientAge : undefined,
+        patientGender: patientGender || undefined,
+        prakriti: prakritiSummary,
+        agni: patientAgni || undefined,
+        kostha: patientKostha || undefined,
+        symptoms: symptomsInput.trim() || undefined,
+        diseaseHint: diseaseInput.trim() || undefined,
+        duration: durationInput.trim() || undefined,
+        notes: notesInput.trim() || undefined,
+        pathyMode,
+        language: questionnaireLanguage,
+        qaHistory: historyUpToHere,
+        round: afterIndex + 2,
+        oneByOne: true,
+        forceFreshAI: false,
+      });
+      setWorkingHypothesis(resp.workingHypothesis);
+      setConfidencePercent(resp.confidencePercent);
+      setPrimaryCandidate(resp.primaryDiagnosisCandidate);
+      setInterviewSource(resp.source || (resp.isLiveAI ? 'live_ai' : 'offline'));
+      if (resp.readyForDiagnosis || resp.confidencePercent >= 82) {
+        setReadyForDiagnosis(true);
+        setInterviewExhausted(true);
+      }
+      const replacementQ2 = resp.nextQuestions[0];
+      if (replacementQ2 && afterIndex === 0) {
+        setAskedQuestionTrail((prev) => {
+          if (prev.length < 2) return prev;
+          const next = [prev[0], replacementQ2, ...prev.slice(2)];
+          setInterviewQuestions(next);
+          return next;
+        });
+      }
+    } catch {
+      // Keep existing Q2 intact on silent refresh failure
+    } finally {
+      setRefreshingFollowUpIdx(null);
+    }
   };
 
   const startOrRefreshInterview = async (
     targetPathy: PathyMode,
     targetRound: number,
     historyToSend: DiagnosticQAHistoryItem[],
-    resetTrail = false
+    resetTrail = false,
+    forceFreshAI = false,
+    targetLanguage: DiagnosticLanguage = questionnaireLanguage
   ) => {
     const prakritiSummary = patientPrakriti
       ? `${patientPrakriti}${patientAgni ? ` (Agni: ${patientAgni}${patientKostha ? `, Kostha: ${patientKostha}` : ''})` : ''}`
@@ -858,50 +1143,50 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
       duration: durationInput.trim() || undefined,
       notes: notesInput.trim() || undefined,
       pathyMode: targetPathy,
+      language: targetLanguage,
       qaHistory: historyToSend,
       round: targetRound,
-      oneByOne: true,
+      oneByOne: false,
+      forceFreshAI,
     });
 
-    const freshQuestion = resp.nextQuestions[0] || null;
-    const isExhausted = Boolean(resp.exhausted) || !freshQuestion;
+    const batchQuestions = resp.nextQuestions.slice(0, 2);
+    const isConfirmedNow =
+      Boolean(resp.exhausted) ||
+      Boolean(resp.readyForDiagnosis) ||
+      resp.confidencePercent >= 82 ||
+      batchQuestions.length === 0;
 
     setInterviewRound(resp.round);
     setWorkingHypothesis(resp.workingHypothesis);
     setConfidencePercent(resp.confidencePercent);
     setPrimaryCandidate(resp.primaryDiagnosisCandidate);
-    setReadyForDiagnosis(resp.readyForDiagnosis || isExhausted);
+    setReadyForDiagnosis(Boolean(resp.readyForDiagnosis) || isConfirmedNow);
     setInterviewLiveAI(resp.isLiveAI);
+    setInterviewSource(resp.source || (resp.isLiveAI ? 'live_ai' : 'offline'));
     setInterviewError(resp.errorMessage || null);
-    setInterviewExhausted(isExhausted);
-    setEstimatedTotalSteps((prev) =>
-      Math.max(
-        resetTrail ? 1 : prev,
-        resp.totalEstimatedQuestions || 6,
-        historyToSend.length + (freshQuestion ? 1 : 0)
-      )
-    );
+    setInterviewExhausted(isConfirmedNow);
+    setEstimatedTotalSteps(resp.totalEstimatedQuestions ? Math.min(6, Math.max(2, resp.totalEstimatedQuestions)) : 4);
 
     if (resetTrail) {
-      const nextTrail = freshQuestion ? [freshQuestion] : [];
-      setAskedQuestionTrail(nextTrail);
-      setInterviewQuestions(nextTrail);
+      q2UpdatedFromQ1Ref.current = false;
+      setQuestionStage(1);
+      setAskedQuestionTrail(batchQuestions);
+      setInterviewQuestions(batchQuestions);
       setQuestionStepIndex(0);
       setSelectedOptionsMap({});
       setCustomAnswerMap({});
-    } else if (freshQuestion) {
+    } else if (batchQuestions.length > 0 && !isConfirmedNow) {
       setAskedQuestionTrail((prev) => {
-        const exists = prev.some(
-          (q) => q.question.trim().toLowerCase() === freshQuestion.question.trim().toLowerCase()
-        );
-        if (exists) {
-          setInterviewExhausted(true);
-          return prev;
+        const merged = [...prev];
+        for (const q of batchQuestions) {
+          if (merged.length >= 6) break;
+          if (!merged.some((e) => e.question.trim().toLowerCase() === q.question.trim().toLowerCase())) {
+            merged.push(q);
+          }
         }
-        const updated = [...prev, freshQuestion];
-        setQuestionStepIndex(updated.length - 1);
-        setInterviewQuestions([freshQuestion]);
-        return updated;
+        setInterviewQuestions(merged);
+        return merged;
       });
     } else {
       setInterviewQuestions([]);
@@ -925,6 +1210,10 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
     setShowAnsweredHistory(false);
 
     try {
+      if (diagnosticEntryMode === 'skip') {
+        await finalizeDiagnosisToPage([]);
+        return;
+      }
       await startOrRefreshInterview(pathyMode, 1, [], true);
       setHasTriggeredDiagnosis(false);
       setWorkspaceStep('questionnaire');
@@ -948,7 +1237,7 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
     setInterviewExhausted(false);
     setAdditionalPrashnaNote('');
     try {
-      await startOrRefreshInterview(nextPathy, 1, [], true);
+      await startOrRefreshInterview(nextPathy, 1, [], true, false, questionnaireLanguage);
       showNotice(
         'info',
         `Restarted step-by-step questionnaire for ${
@@ -967,6 +1256,32 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
     }
   };
 
+  const handleSwitchLanguageAndReload = async (nextLang: DiagnosticLanguage) => {
+    if (nextLang === questionnaireLanguage || isLoadingNextRound) return;
+    setQuestionnaireLanguage(nextLang);
+    if (workspaceStep !== 'questionnaire') return;
+    setIsLoadingNextRound(true);
+    setInterviewHistory([]);
+    setAskedQuestionTrail([]);
+    setQuestionStepIndex(0);
+    setInterviewExhausted(false);
+    setAdditionalPrashnaNote('');
+    try {
+      await startOrRefreshInterview(pathyMode, 1, [], true, false, nextLang);
+      showNotice(
+        'info',
+        nextLang === 'hi'
+          ? 'प्रश्नावली हिंदी भाषा में शुरू की गई।'
+          : 'Questionnaire switched to English.'
+      );
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : 'Failed to switch language.';
+      showNotice('error', message);
+    } finally {
+      setIsLoadingNextRound(false);
+    }
+  };
+
   const handlePreviousQuestion = () => {
     if (questionStepIndex <= 0) return;
     const prevIdx = questionStepIndex - 1;
@@ -979,36 +1294,25 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
   };
 
   const handleNextQuestion = async () => {
-    const activeQ = askedQuestionTrail[questionStepIndex];
-    if (!activeQ) return;
-    const currentAns = buildAnswerForQuestion(activeQ, questionStepIndex + 1);
-    if (!currentAns) {
+    const mergedHistory = buildFullHistoryFromTrail(askedQuestionTrail);
+    if (mergedHistory.length === 0) {
       showNotice(
         'error',
-        'Please choose an option or enter the patient’s reply before moving to the next question.'
+        'Please answer at least the first question before requesting the next set.'
       );
       return;
     }
 
-    // If reviewing an earlier question and a next question is already loaded in the trail, step forward immediately
-    if (questionStepIndex < askedQuestionTrail.length - 1) {
-      const nextIdx = questionStepIndex + 1;
-      const merged = buildFullHistoryFromTrail(askedQuestionTrail);
-      setInterviewHistory(merged);
-      setQuestionStepIndex(nextIdx);
-      setInterviewQuestions([askedQuestionTrail[nextIdx]]);
-      return;
-    }
-
-    const mergedHistory = buildFullHistoryFromTrail(askedQuestionTrail);
     setInterviewHistory(mergedHistory);
+    const nextStage: 1 | 2 | 3 = questionStage === 1 ? 2 : 3;
     setIsLoadingNextRound(true);
     setNotice(null);
 
     try {
-      await startOrRefreshInterview(pathyMode, mergedHistory.length + 1, mergedHistory, false);
+      await startOrRefreshInterview(pathyMode, nextStage, mergedHistory, false);
+      setQuestionStage(nextStage);
     } catch (e: unknown) {
-      const message = e instanceof Error ? e.message : 'Unable to fetch the next question.';
+      const message = e instanceof Error ? e.message : 'Unable to fetch the next questions.';
       showNotice('error', message);
     } finally {
       setIsLoadingNextRound(false);
@@ -1042,24 +1346,44 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
         : primaryCandidate?.name || '');
 
     try {
-      const res = await queryMedicalAssistant({
-        patientAge: patientAge ? Number(patientAge) || patientAge : undefined,
-        patientGender: patientGender || undefined,
-        prakriti: prakritiSummary,
-        agni: patientAgni || undefined,
-        kostha: patientKostha || undefined,
-        diseaseName: candidateHint || undefined,
-        symptoms:
-          symptomsInput.trim() ||
-          (candidateHint
-            ? `Suspected case of ${candidateHint}. Classical Ayurvedic Shlokas, subtype confirmation and Modern Medicine therapeutics requested.`
-            : ''),
-        duration: durationInput.trim() || undefined,
-        notes: combinedNotes || undefined,
-        pathyMode,
-        qaHistory: qaHistoryToUse,
-        prashnaAnswers: qaHistoryToUse.map((x) => ({ question: x.question, answer: x.answer })),
-      });
+      const matchedPreset = candidateHint ? findMatchingPresetId(candidateHint) : '';
+      const canResolveInstantly =
+        Boolean(matchedPreset) &&
+        qaHistoryToUse.length === 0 &&
+        (diagnosticEntryMode === 'skip' || Boolean(diseaseInput.trim()));
+
+      const res = canResolveInstantly
+        ? getInstantClinicalAnalysis({
+            diseaseName: candidateHint || undefined,
+            symptoms:
+              symptomsInput.trim() ||
+              `Suspected case of ${candidateHint}. Classical Ayurvedic Shlokas, subtype confirmation and Modern Medicine therapeutics requested.`,
+            duration: durationInput.trim() || undefined,
+            notes: combinedNotes || undefined,
+            patientAge: patientAge ? Number(patientAge) || patientAge : undefined,
+            patientGender: patientGender || undefined,
+            prakriti: prakritiSummary,
+            agni: patientAgni || undefined,
+            kostha: patientKostha || undefined,
+          })
+        : await queryMedicalAssistant({
+            patientAge: patientAge ? Number(patientAge) || patientAge : undefined,
+            patientGender: patientGender || undefined,
+            prakriti: prakritiSummary,
+            agni: patientAgni || undefined,
+            kostha: patientKostha || undefined,
+            diseaseName: candidateHint || undefined,
+            symptoms:
+              symptomsInput.trim() ||
+              (candidateHint
+                ? `Suspected case of ${candidateHint}. Classical Ayurvedic Shlokas, subtype confirmation and Modern Medicine therapeutics requested.`
+                : ''),
+            duration: durationInput.trim() || undefined,
+            notes: combinedNotes || undefined,
+            pathyMode,
+            qaHistory: qaHistoryToUse,
+            prashnaAnswers: qaHistoryToUse.map((x) => ({ question: x.question, answer: x.answer })),
+          });
 
       setMedicsResult(res);
       setActiveShlokaIndex(0);
@@ -1085,8 +1409,34 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
         res.diagnosisSubtype?.primaryType ||
         res.ayurvedicAnalysis.vyadhiVinischaya ||
         diseaseInput.trim();
-      if (!diseaseInput.trim() && res.ayurvedicAnalysis.vyadhiVinischaya) {
-        setDiseaseInput(res.ayurvedicAnalysis.vyadhiVinischaya);
+      const baseConfirmed = res.ayurvedicAnalysis.vyadhiVinischaya || confirmedTitle;
+      if (baseConfirmed) {
+        setDiseaseInput(baseConfirmed);
+        setAiBaselineDisease(baseConfirmed);
+      }
+
+      // Persist de-identified question tree + confirmed subtype for instant reuse on future patients
+      if (askedQuestionTrail.length > 0 && confirmedTitle) {
+        void saveDiagnosticFlowUpdate({
+          diseaseHint: diseaseInput.trim() || res.ayurvedicAnalysis.vyadhiVinischaya || confirmedTitle,
+          diseaseLabel: res.ayurvedicAnalysis.vyadhiVinischaya || confirmedTitle,
+          pathyMode,
+          language: questionnaireLanguage,
+          askedQuestions: askedQuestionTrail,
+          qaHistory: qaHistoryToUse,
+          confirmedCandidate: {
+            name: res.ayurvedicAnalysis.vyadhiVinischaya || confirmedTitle,
+            typeOrSubtype: confirmedTitle,
+            ayurvedicType: res.diagnosisSubtype?.ayurvedicType || primaryCandidate?.ayurvedicType,
+            modernType: res.diagnosisSubtype?.modernType || primaryCandidate?.modernType,
+            reasoning:
+              res.diagnosisSubtype?.reasoning ||
+              primaryCandidate?.reasoning ||
+              res.doctorVerificationSummary ||
+              '',
+          },
+          persistRemote: true,
+        });
       }
 
       const shlokaSearchTerm =
@@ -1132,6 +1482,13 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
 
   const handleSaveCurrentToArchive = () => {
     if (!medicsResult || !onSavePrescriptionToArchive) return;
+    const shortTitle = formatShortDiagnosis(
+      diseaseInput.trim() ||
+        medicsResult.diagnosisSubtype?.primaryType ||
+        medicsResult.ayurvedicAnalysis.vyadhiVinischaya,
+      medicsResult.ayurvedicAnalysis.vyadhiVinischaya,
+      durationInput
+    );
     onSavePrescriptionToArchive({
       patientName,
       patientAddress,
@@ -1141,8 +1498,8 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
       patientPrakriti,
       patientAgni,
       patientKostha,
-      diseaseInput,
-      diagnosisTitle: medicsResult.ayurvedicAnalysis.vyadhiVinischaya || diseaseInput,
+      diseaseInput: shortTitle,
+      diagnosisTitle: shortTitle,
       selectedAcharya,
       confirmedMedicines,
       confirmedShodhana,
@@ -1150,6 +1507,7 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
       confirmedModernMedicines,
       result: medicsResult,
     });
+    setArchivedFeedback(true);
     showNotice('success', 'Prescription saved to local Clinic Archive.');
   };
 
@@ -1191,6 +1549,7 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
       patientPrakriti,
       patientAgni,
       patientKostha,
+      chiefComplaint: symptomsInput.trim(),
       diseaseInput,
       selectedAcharya,
       confirmedMedicines,
@@ -1214,6 +1573,7 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
         patientPrakriti={patientPrakriti}
         patientAgni={patientAgni}
         patientKostha={patientKostha}
+        chiefComplaint={symptomsInput.trim()}
         diseaseInput={diseaseInput}
         confirmedMedicines={confirmedMedicines}
         confirmedShodhana={confirmedShodhana}
@@ -1481,18 +1841,244 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
   const tickedWhatsAppMedicines = currentShamana.filter(
     (m) => confirmedMedicines[m.medicineName] !== false
   );
+  const tickedInvestigationsList = (
+    medicsResult?.modernMedicineAnalysis?.recommendedInvestigations || []
+  )
+    .map((inv) => (typeof inv === 'string' ? inv : inv.testName))
+    .filter((name) => Boolean(name?.trim()) && confirmedInvestigations[name] !== false);
   const effectiveDiagnosisTitle =
     diseaseInput.trim() || medicsResult?.ayurvedicAnalysis.vyadhiVinischaya || '';
+  const prescriptionShareUrl = buildDoctorPrescriptionLink({
+    prescriptionId,
+    doctorSlug,
+    bookingId: bookingId || initialPatient?.bookingId,
+  });
   const patientWhatsAppUrl = buildPatientMedicationWhatsAppUrl({
     patientPhone: patientPhoneForWhatsApp || patientContact,
     patientName,
     doctorName: doctorInfo?.name,
+    doctorWhatsapp,
+    medicineFulfillmentMode,
     clinicName: doctorInfo?.clinicName,
+    bookingId: bookingId || initialPatient?.bookingId,
+    prescriptionId,
+    prescriptionUrl: prescriptionShareUrl,
     diagnosis: effectiveDiagnosisTitle,
+    investigations: tickedInvestigationsList,
     medicines: tickedWhatsAppMedicines,
     followUpDuration: followUpDurationLabel,
-    note: patientEmailNote,
+    followUpDate: followUpDateIso,
+    note: effectiveShareNote,
   });
+
+  const isDiseaseEditedByDoctor =
+    diseaseInput.trim().length > 0 &&
+    diseaseInput.trim().toLowerCase() !== aiBaselineDisease.trim().toLowerCase();
+  const showAyurvedaSection = pathyMode === 'ayurveda' || pathyMode === 'both';
+  const showModernDrugsSection = pathyMode === 'allopathy' || pathyMode === 'both';
+
+  // Inline edit committers (update medicsResult directly so Pad, Archive, WhatsApp & Email all stay synced)
+  const commitShamanaEdit = () => {
+    if (!editingShamana || !medicsResult) {
+      setEditingShamana(null);
+      return;
+    }
+    const { origName, field, value } = editingShamana;
+    const trimmed = value.trim();
+    if (!trimmed) {
+      setEditingShamana(null);
+      return;
+    }
+    setMedicsResult((prev) => {
+      if (!prev) return prev;
+      const updateArr = (arr: typeof prev.ayurvedicAnalysis.shamanaChikitsa) =>
+        arr.map((m) => (m.medicineName === origName ? { ...m, [field]: trimmed } : m));
+      const nextProtocols = prev.ayurvedicAnalysis.acharyaProtocols
+        ? Object.fromEntries(
+            Object.entries(prev.ayurvedicAnalysis.acharyaProtocols).map(([k, p]) => [
+              k,
+              p ? { ...p, shamanaChikitsa: updateArr(p.shamanaChikitsa || []) } : p,
+            ])
+          )
+        : undefined;
+      return {
+        ...prev,
+        ayurvedicAnalysis: {
+          ...prev.ayurvedicAnalysis,
+          shamanaChikitsa: updateArr(prev.ayurvedicAnalysis.shamanaChikitsa || []),
+          acharyaProtocols: nextProtocols,
+        },
+      };
+    });
+    if (field === 'medicineName' && trimmed !== origName) {
+      setConfirmedMedicines((prev) => {
+        const next = { ...prev };
+        next[trimmed] = prev[origName] !== false;
+        delete next[origName];
+        return next;
+      });
+    }
+    setEditingShamana(null);
+  };
+
+  const commitModernEdit = () => {
+    if (!editingModern || !medicsResult) {
+      setEditingModern(null);
+      return;
+    }
+    const { origName, field, value } = editingModern;
+    const trimmed = value.trim();
+    if (!trimmed) {
+      setEditingModern(null);
+      return;
+    }
+    setMedicsResult((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        modernMedicineAnalysis: {
+          ...prev.modernMedicineAnalysis,
+          pharmacotherapyStandard: prev.modernMedicineAnalysis.pharmacotherapyStandard.map((m) =>
+            m.genericName === origName ? { ...m, [field]: trimmed } : m
+          ),
+        },
+      };
+    });
+    if (field === 'genericName' && trimmed !== origName) {
+      setConfirmedModernMedicines((prev) => {
+        const next = { ...prev };
+        next[trimmed] = prev[origName] !== false;
+        delete next[origName];
+        return next;
+      });
+    }
+    setEditingModern(null);
+  };
+
+  const handleAddCustomShamana = () => {
+    const name = newShamana.medicineName.trim();
+    if (!name || !medicsResult) return;
+    const item = {
+      medicineName: name,
+      category: 'Custom Rx',
+      dosage: newShamana.dosage.trim() || 'As directed',
+      anupana: newShamana.anupana.trim() || 'Lukewarm water',
+      timing: newShamana.timing.trim() || 'After meals',
+      indications: 'Added by doctor',
+    };
+    setMedicsResult((prev) => {
+      if (!prev) return prev;
+      const nextProtocols = prev.ayurvedicAnalysis.acharyaProtocols
+        ? { ...prev.ayurvedicAnalysis.acharyaProtocols }
+        : undefined;
+      if (nextProtocols && selectedAcharya !== 'all' && nextProtocols[selectedAcharya]) {
+        const proto = nextProtocols[selectedAcharya];
+        nextProtocols[selectedAcharya] = {
+          ...proto,
+          shamanaChikitsa: [...(proto.shamanaChikitsa || []), item],
+        };
+      }
+      return {
+        ...prev,
+        ayurvedicAnalysis: {
+          ...prev.ayurvedicAnalysis,
+          shamanaChikitsa: [...(prev.ayurvedicAnalysis.shamanaChikitsa || []), item],
+          acharyaProtocols: nextProtocols,
+        },
+      };
+    });
+    setConfirmedMedicines((prev) => ({ ...prev, [name]: true }));
+    setNewShamana({ medicineName: '', dosage: '', anupana: '', timing: '' });
+    setShowAddShamana(false);
+  };
+
+  const handleAddCustomShodhana = () => {
+    const proc = newShodhana.procedure.trim();
+    if (!proc || !medicsResult) return;
+    const item = {
+      procedure: proc,
+      indication: 'Added by doctor',
+      details: newShodhana.details.trim() || 'As advised by doctor',
+    };
+    setMedicsResult((prev) => {
+      if (!prev) return prev;
+      const nextProtocols = prev.ayurvedicAnalysis.acharyaProtocols
+        ? { ...prev.ayurvedicAnalysis.acharyaProtocols }
+        : undefined;
+      if (nextProtocols && selectedAcharya !== 'all' && nextProtocols[selectedAcharya]) {
+        const proto = nextProtocols[selectedAcharya];
+        nextProtocols[selectedAcharya] = {
+          ...proto,
+          shodhanaChikitsa: [...(proto.shodhanaChikitsa || []), item],
+        };
+      }
+      return {
+        ...prev,
+        ayurvedicAnalysis: {
+          ...prev.ayurvedicAnalysis,
+          shodhanaChikitsa: [...(prev.ayurvedicAnalysis.shodhanaChikitsa || []), item],
+          acharyaProtocols: nextProtocols,
+        },
+      };
+    });
+    setConfirmedShodhana((prev) => ({ ...prev, [proc]: true }));
+    setNewShodhana({ procedure: '', details: '' });
+    setShowAddShodhana(false);
+  };
+
+  const handleAddCustomInvestigation = () => {
+    const testName = newInvestigation.testName.trim();
+    if (!testName || !medicsResult) return;
+    const item = {
+      testName,
+      diagnosticPurpose: newInvestigation.diagnosticPurpose.trim() || 'Ordered by doctor',
+      isMandatory: false,
+    };
+    setMedicsResult((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        modernMedicineAnalysis: {
+          ...prev.modernMedicineAnalysis,
+          recommendedInvestigations: [
+            ...prev.modernMedicineAnalysis.recommendedInvestigations,
+            item,
+          ],
+        },
+      };
+    });
+    setConfirmedInvestigations((prev) => ({ ...prev, [testName]: true }));
+    setNewInvestigation({ testName: '', diagnosticPurpose: '' });
+    setShowAddInvestigation(false);
+  };
+
+  const handleAddCustomModern = () => {
+    const name = newModern.genericName.trim();
+    if (!name || !medicsResult) return;
+    const regimen = [newModern.dosage.trim(), newModern.timing.trim()].filter(Boolean).join(' · ') || 'As directed';
+    const item = {
+      genericName: name,
+      drugClass: 'Custom Rx',
+      standardRegimen: regimen,
+      cautionOrMonitoring: 'Use as clinically indicated by doctor',
+    };
+    setMedicsResult((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        modernMedicineAnalysis: {
+          ...prev.modernMedicineAnalysis,
+          pharmacotherapyStandard: [
+            ...prev.modernMedicineAnalysis.pharmacotherapyStandard,
+            item,
+          ],
+        },
+      };
+    });
+    setConfirmedModernMedicines((prev) => ({ ...prev, [name]: true }));
+    setNewModern({ genericName: '', dosage: '', timing: '' });
+    setShowAddModern(false);
+  };
 
   return (
     <div
@@ -1611,6 +2197,13 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                       {initialPatient.slot ? ` · ${initialPatient.slot}` : ''}
                     </span>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setShowPatientFormDetails((prev) => !prev)}
+                    className="px-2.5 py-1 rounded-lg bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-[10.5px] font-bold cursor-pointer transition-colors"
+                  >
+                    {showPatientFormDetails ? 'Hide Info' : 'Get Info'}
+                  </button>
                 </div>
               </div>
 
@@ -1690,84 +2283,119 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                   </div>
                 </div>
               )}
+              {isSafeHttpsUrl(initialPatient.driveRecordsUrl) && (
+                <div className="pt-2 border-t border-[#E4D9BE] flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                  <span className="font-semibold text-[#1B6650]">
+                    Previous Prescription / Reports / Photos (Google Drive)
+                  </span>
+                  <a
+                    href={initialPatient.driveRecordsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-[11px] font-semibold"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    <span>Open Drive Link</span>
+                  </a>
+                </div>
+              )}
             </div>
           )}
 
-          {/* Patient Identity & Contact Row */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-            <div className="min-w-0">
-              <label className="text-[11px] font-semibold text-[#355248] uppercase tracking-wider block mb-1">
-                Patient Name (Optional)
-              </label>
-              <input
-                type="text"
-                value={patientName}
-                onChange={(e) => setPatientName(e.target.value)}
-                placeholder="e.g. Ramesh Kumar or blank"
-                className="w-full min-w-0 px-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm text-[#102A22] placeholder-[#4A645B]/60 focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
-              />
-            </div>
+          {/* Duplicate Patient Identity & Contact Form (Hidden in Checkup Mode until Doctor clicks Get Info) */}
+          {(!isCheckupMode || !initialPatient || showPatientFormDetails) && (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="min-w-0">
+                  <label className="text-[11px] font-semibold text-[#355248] uppercase tracking-wider block mb-1">
+                    Patient Name (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={patientName}
+                    onChange={(e) => setPatientName(e.target.value)}
+                    placeholder="e.g. Ramesh Kumar or blank"
+                    className="w-full min-w-0 px-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm text-[#102A22] placeholder-[#4A645B]/60 focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
+                  />
+                </div>
 
-            <div className="min-w-0">
-              <label className="text-[11px] font-semibold text-[#355248] uppercase tracking-wider block mb-1">
-                Address (Optional)
-              </label>
-              <input
-                type="text"
-                value={patientAddress}
-                onChange={(e) => setPatientAddress(e.target.value)}
-                placeholder="e.g. Gaya, Bihar or blank"
-                className="w-full min-w-0 px-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm text-[#102A22] placeholder-[#4A645B]/60 focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
-              />
-            </div>
+                <div className="min-w-0">
+                  <label className="text-[11px] font-semibold text-[#355248] uppercase tracking-wider block mb-1">
+                    Address (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={patientAddress}
+                    onChange={(e) => setPatientAddress(e.target.value)}
+                    placeholder="e.g. Gaya, Bihar or blank"
+                    className="w-full min-w-0 px-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm text-[#102A22] placeholder-[#4A645B]/60 focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
+                  />
+                </div>
 
-            <div className="min-w-0">
-              <label className="text-[11px] font-semibold text-[#355248] uppercase tracking-wider block mb-1">
-                Contact (Optional)
-              </label>
-              <input
-                type="text"
-                value={patientContact}
-                onChange={(e) => setPatientContact(e.target.value)}
-                placeholder="e.g. +91 9876543210 or blank"
-                className="w-full min-w-0 px-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm text-[#102A22] placeholder-[#4A645B]/60 focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
-              />
-            </div>
-          </div>
+                <div className="min-w-0">
+                  <label className="text-[11px] font-semibold text-[#355248] uppercase tracking-wider block mb-1">
+                    Contact (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={patientContact}
+                    onChange={(e) => setPatientContact(e.target.value)}
+                    placeholder="e.g. +91 9876543210 or blank"
+                    className="w-full min-w-0 px-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm text-[#102A22] placeholder-[#4A645B]/60 focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
+                  />
+                </div>
+              </div>
 
-          {/* Form Details Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-            <div className="min-w-0">
-              <label className="text-[11px] font-semibold text-[#355248] uppercase tracking-wider block mb-1">
-                Age (Optional)
-              </label>
-              <input
-                type="text"
-                value={patientAge}
-                onChange={(e) => setPatientAge(e.target.value)}
-                placeholder="e.g. 38 or blank"
-                className="w-full min-w-0 px-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm text-[#102A22] placeholder-[#4A645B]/60 focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
-              />
-            </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="min-w-0">
+                  <label className="text-[11px] font-semibold text-[#355248] uppercase tracking-wider block mb-1">
+                    Age (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={patientAge}
+                    onChange={(e) => setPatientAge(e.target.value)}
+                    placeholder="e.g. 38 or blank"
+                    className="w-full min-w-0 px-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm text-[#102A22] placeholder-[#4A645B]/60 focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
+                  />
+                </div>
 
-            <div className="min-w-0">
-              <label className="text-[11px] font-semibold text-[#355248] uppercase tracking-wider block mb-1">
-                Gender
-              </label>
-              <select
-                value={patientGender}
-                onChange={(e) =>
-                  setPatientGender(e.target.value as 'Male' | 'Female' | 'Other' | '')
-                }
-                className="w-full min-w-0 px-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm text-[#102A22] cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
-              >
-                <option value="Female">Female</option>
-                <option value="Male">Male</option>
-                <option value="Other">Other</option>
-                <option value="">Unspecified</option>
-              </select>
-            </div>
+                <div className="min-w-0">
+                  <label className="text-[11px] font-semibold text-[#355248] uppercase tracking-wider block mb-1">
+                    Gender
+                  </label>
+                  <select
+                    value={patientGender}
+                    onChange={(e) =>
+                      setPatientGender(e.target.value as 'Male' | 'Female' | 'Other' | '')
+                    }
+                    className="w-full min-w-0 px-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm text-[#102A22] cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
+                  >
+                    <option value="Female">Female</option>
+                    <option value="Male">Male</option>
+                    <option value="Other">Other</option>
+                    <option value="">Unspecified</option>
+                  </select>
+                </div>
 
+                <div className="min-w-0">
+                  <label className="text-[11px] font-semibold text-[#355248] uppercase tracking-wider block mb-1">
+                    Duration / Kala (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={durationInput}
+                    onChange={(e) => setDurationInput(e.target.value)}
+                    placeholder="e.g. 3 weeks, 6 months"
+                    className="w-full min-w-0 px-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm text-[#102A22] placeholder-[#4A645B]/60 focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
+                  />
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* Prakriti Selector — Always Visible */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
             <div className="min-w-0">
               <div className="flex items-center justify-between gap-1 mb-1">
                 <label className="text-[11px] font-semibold text-[#355248] uppercase tracking-wider">
@@ -1813,74 +2441,137 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                 </div>
               )}
             </div>
-
-            <div className="min-w-0">
-              <label className="text-[11px] font-semibold text-[#355248] uppercase tracking-wider block mb-1">
-                Duration / Kala (Optional)
-              </label>
-              <input
-                type="text"
-                value={durationInput}
-                onChange={(e) => setDurationInput(e.target.value)}
-                placeholder="e.g. 3 weeks, 6 months"
-                className="w-full min-w-0 px-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm text-[#102A22] placeholder-[#4A645B]/60 focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
-              />
-            </div>
           </div>
 
           {/* Disease Name & Symptoms */}
           <div className="space-y-3 text-xs">
-            <div className="min-w-0">
-              <label className="text-[11px] font-semibold text-[#355248] uppercase tracking-wider block mb-1">
-                Disease / Vyadhi Name or Suspected Diagnosis
-              </label>
-              <input
-                type="text"
-                value={diseaseInput}
-                onChange={(e) => setDiseaseInput(e.target.value)}
-                placeholder="e.g. Amavata / Rheumatoid Arthritis, Sandhivata, Amlapitta, Gridhrasi"
-                className="w-full min-w-0 px-3 py-2.5 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm text-[#102A22] font-semibold placeholder-[#4A645B]/60 focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
-              />
-            </div>
-
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+            <div className="min-w-0 space-y-2">
+              <div className="flex items-center justify-between gap-2">
                 <label className="text-[11px] font-semibold text-[#355248] uppercase tracking-wider">
-                  Presenting Symptoms, Chief Complaints &amp; Rogi Lakshanas{' '}
-                  <span className="text-[#1B6650] font-normal lowercase">
-                    (optional)
-                  </span>
+                  Disease / Vyadhi Name or Suspected Diagnosis
                 </label>
-                {diseaseInput && !symptomsInput && (
-                  <span className="text-[10px] text-[#4A645B]">
-                    Empty by default — enter only what you want
+                {aiBaselineDisease && !isDiseaseEditedByDoctor && (
+                  <span className="text-[10px] font-semibold text-[#1B6650]">
+                    AI suggested — edit to diagnose manually
                   </span>
                 )}
               </div>
-              <textarea
-                ref={symptomsTextareaRef}
-                rows={3}
-                value={symptomsInput}
-                onChange={(e) => {
-                  setSymptomsInput(e.target.value);
-                  e.target.style.height = 'auto';
-                  e.target.style.height = `${Math.max(88, e.target.scrollHeight)}px`;
-                }}
-                placeholder="Optional: Enter specific complaints (joint stiffness, digestion, burning, fever), or leave blank to evaluate pure disease entity..."
-                className="w-full min-w-0 px-3 py-2.5 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm text-[#102A22] placeholder-[#4A645B]/60 leading-relaxed overflow-hidden resize-none min-h-[88px] focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
+              <input
+                type="text"
+                list="ayurveez-disease-presets-list"
+                value={diseaseInput}
+                onChange={(e) => handleManualDiseaseChange(e.target.value)}
+                placeholder="e.g. Amavata / Rheumatoid Arthritis, Sandhivata, Amlapitta, Gridhrasi"
+                className="w-full min-w-0 px-3 py-2.5 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm text-[#102A22] font-semibold placeholder-[#4A645B]/60 focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
               />
+              <datalist id="ayurveez-disease-presets-list">
+                {CLINICAL_DISEASE_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.name}>
+                    {preset.category}
+                  </option>
+                ))}
+              </datalist>
+              {!medicsResult && !diseaseInput.trim() && (
+                <select
+                  value={selectedPresetId}
+                  onChange={(e) => handleSelectPreset(e.target.value)}
+                  className="w-full min-w-0 px-3 py-2 rounded-xl bg-[#FAF6EE] border border-[#C49A3B]/50 text-xs font-medium text-[#0D3B2E] cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
+                >
+                  <option value="">
+                    Or select from all {CLINICAL_DISEASE_PRESETS.length} Preset Diseases (A-Z)...
+                  </option>
+                  {CLINICAL_DISEASE_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.name} [{preset.category}]
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
-            {/* Diagnostic Pathy Mode Selector */}
-            <div className="p-3.5 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-1">
-                <label className="text-[11px] font-bold text-[#0D3B2E] uppercase tracking-wider">
-                  AI Diagnostic Questioning Pathy
-                </label>
-                <span className="text-[10.5px] text-[#4A645B]">
-                  Determines exact disease type/subtype &amp; reasoning
-                </span>
+            {(!isCheckupMode || !initialPatient || showPatientFormDetails) && (
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                  <label className="text-[11px] font-semibold text-[#355248] uppercase tracking-wider">
+                    Presenting Symptoms, Chief Complaints &amp; Rogi Lakshanas{' '}
+                    <span className="text-[#1B6650] font-normal lowercase">
+                      (optional)
+                    </span>
+                  </label>
+                  {diseaseInput && !symptomsInput && (
+                    <span className="text-[10px] text-[#4A645B]">
+                      Empty by default — enter only what you want
+                    </span>
+                  )}
+                </div>
+                <textarea
+                  ref={symptomsTextareaRef}
+                  rows={3}
+                  value={symptomsInput}
+                  onChange={(e) => {
+                    setSymptomsInput(e.target.value);
+                    e.target.style.height = 'auto';
+                    e.target.style.height = `${Math.max(88, e.target.scrollHeight)}px`;
+                  }}
+                  placeholder="Optional: Enter specific complaints (joint stiffness, digestion, burning, fever), or leave blank to evaluate pure disease entity..."
+                  className="w-full min-w-0 px-3 py-2.5 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm text-[#102A22] placeholder-[#4A645B]/60 leading-relaxed overflow-hidden resize-none min-h-[88px] focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
+                />
               </div>
+            )}
+
+            {/* Diagnostic Pathy Mode & Questionnaire Choice */}
+            <div className="p-3.5 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-[11px] font-bold text-[#0D3B2E] uppercase tracking-wider">
+                  AI Diagnostic Questioning Pathy &amp; Mode
+                </label>
+                <div className="inline-flex items-center gap-1 bg-white p-0.5 rounded-lg border border-[#E4D9BE]">
+                  {([
+                    { id: 'questionnaire', label: 'Questionnaire by AI' },
+                    { id: 'skip', label: 'Skip Questionnaire' },
+                  ] as const).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setDiagnosticEntryMode(m.id)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-colors ${
+                        diagnosticEntryMode === m.id
+                          ? 'bg-[#0D3B2E] text-[#FAF6EE]'
+                          : 'text-[#355248] hover:bg-[#FAF6EE]'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {diagnosticEntryMode === 'questionnaire' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#E4D9BE]/70">
+                  <span className="text-[11px] font-semibold text-[#355248]">
+                    Questionnaire Language:
+                  </span>
+                  <div className="inline-flex items-center gap-1 bg-white p-0.5 rounded-lg border border-[#E4D9BE]">
+                    {([
+                      { id: 'en', label: 'English' },
+                      { id: 'hi', label: 'हिंदी' },
+                    ] as const).map((lang) => (
+                      <button
+                        key={lang.id}
+                        type="button"
+                        onClick={() => setQuestionnaireLanguage(lang.id)}
+                        className={`px-3 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-colors ${
+                          questionnaireLanguage === lang.id
+                            ? 'bg-[#C49A3B] text-[#09261E]'
+                            : 'text-[#355248] hover:bg-[#FAF6EE]'
+                        }`}
+                      >
+                        {lang.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-3 gap-2">
                 {([
                   { id: 'ayurveda', label: 'Ayurveda', sub: 'Dosha / Nidana' },
@@ -1914,25 +2605,146 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
             </div>
           </div>
 
-          {/* Submit Button */}
-          <button
-            type="button"
-            onClick={() => void handleExecuteMedicsSearch()}
-            disabled={isSearchingMedics}
-            className="w-full py-3 px-4 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] font-semibold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-60"
-          >
-            {isSearchingMedics ? (
-              <>
-                <RefreshCw className="w-4 h-4 animate-spin text-[#D8B45F]" />
-                <span>AI Doctor Preparing Adaptive Questions...</span>
-              </>
-            ) : (
-              <>
-                <Search className="w-4 h-4 text-[#D8B45F]" />
-                <span>Diagnosis &amp; Treatments</span>
-              </>
+          {/* Primary Action Buttons: Manual Diagnosis shows ONLY when doctor edits the disease name (redirects directly to treatments, no popup) */}
+          <div className={`grid grid-cols-1 ${isDiseaseEditedByDoctor ? 'sm:grid-cols-2' : ''} gap-2.5`}>
+            {isDiseaseEditedByDoctor && (
+              <button
+                type="button"
+                onClick={handleProceedManualDiagnosis}
+                className="w-full py-3 px-4 rounded-xl border-2 border-[#C49A3B] bg-[#FDF4DF] hover:bg-[#F6ECD1] text-[#0D3B2E] font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <Stethoscope className="w-4 h-4 text-[#9E7420]" />
+                <span>Manual Diagnosis</span>
+              </button>
             )}
-          </button>
+
+            <button
+              type="button"
+              onClick={() => void handleExecuteMedicsSearch()}
+              disabled={isSearchingMedics}
+              className="w-full py-3 px-4 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] font-semibold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-60"
+            >
+              {isSearchingMedics ? (
+                <>
+                  <RefreshCw className="w-4 h-4 animate-spin text-[#D8B45F]" />
+                  <span>
+                    {diagnosticEntryMode === 'skip'
+                      ? 'Diagnosing directly via AI...'
+                      : questionnaireLanguage === 'hi'
+                        ? 'प्रश्न तैयार हो रहे हैं...'
+                        : 'Preparing AI Questions...'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4 text-[#D8B45F]" />
+                  <span>
+                    {diagnosticEntryMode === 'skip'
+                      ? 'Diagnose by AI (Direct)'
+                      : `Diagnose by AI (${questionnaireLanguage === 'hi' ? 'हिंदी' : 'ENG'})`}
+                  </span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Manual Diagnosis — Skip Questionnaire Popup Modal */}
+          {showManualDiagnosisPanel && (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs"
+              role="dialog"
+              aria-modal="true"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setShowManualDiagnosisPanel(false);
+              }}
+            >
+              <div className="w-full max-w-xl rounded-2xl bg-[#FDFBF6] border-2 border-[#C49A3B] shadow-2xl overflow-hidden">
+                <div className="px-5 py-3.5 bg-[#0D3B2E] text-[#FAF6EE] flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Stethoscope className="w-4 h-4 text-[#D8B45F]" />
+                    <h4 className="font-display text-lg font-semibold">
+                      Manual Diagnosis — Skip Questionnaire
+                    </h4>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowManualDiagnosisPanel(false)}
+                    aria-label="Close manual diagnosis dialog"
+                    className="p-1.5 rounded-lg hover:bg-white/10 text-[#FAF6EE] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="p-5 space-y-4 text-xs">
+                  <div className="space-y-1.5 min-w-0">
+                    <label className="text-[10.5px] font-bold text-[#0D3B2E] uppercase tracking-wider block">
+                      Confirmed Diagnosis (Edit or Enter Manually):
+                    </label>
+                    <input
+                      type="text"
+                      value={diseaseInput}
+                      onChange={(e) => handleManualDiseaseChange(e.target.value)}
+                      placeholder="Type disease name (auto-matches 70 Diseases A-Z preset)..."
+                      className="w-full min-w-0 px-3 py-2.5 rounded-xl bg-white border border-[#C49A3B]/55 text-xs sm:text-sm font-semibold text-[#102A22] focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-[10.5px] font-bold text-[#0D3B2E] uppercase tracking-wider flex items-center gap-1.5">
+                        <ListFilter className="w-3.5 h-3.5 text-[#9E7420] shrink-0" />
+                        <span>
+                          Quick Clinical Disease Preset ({CLINICAL_DISEASE_PRESETS.length} Diseases A-Z):
+                        </span>
+                      </span>
+                      {selectedPresetId && (
+                        <button
+                          type="button"
+                          onClick={handleFillPresetDefaultSymptoms}
+                          className="text-[10.5px] font-semibold text-[#1B6650] hover:underline cursor-pointer"
+                        >
+                          + Fill Sample Symptoms
+                        </button>
+                      )}
+                    </div>
+                    <select
+                      value={selectedPresetId}
+                      onChange={(e) => handleSelectPreset(e.target.value)}
+                      className="w-full min-w-0 px-3 py-2.5 rounded-xl bg-white border border-[#C49A3B]/55 text-xs font-medium text-[#102A22] cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
+                    >
+                      <option value="">
+                        -- Choose Disease Preset ({CLINICAL_DISEASE_PRESETS.length} Conditions A-Z) --
+                      </option>
+                      {CLINICAL_DISEASE_PRESETS.map((preset) => (
+                        <option key={preset.id} value={preset.id}>
+                          {preset.name} [{preset.category}]
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E4D9BE]">
+                    <button
+                      type="button"
+                      onClick={() => setShowManualDiagnosisPanel(false)}
+                      className="px-4 py-2.5 rounded-xl border border-[#E4D9BE] bg-white text-[#0D3B2E] font-semibold text-xs cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleProceedManualDiagnosis}
+                      className="px-5 py-2.5 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <CheckCircle2 className="w-4 h-4 text-[#D8B45F]" />
+                      <span>Apply Diagnosis &amp; View Treatments</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
         )}
 
@@ -1945,7 +2757,9 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
               (selectedOptionsMap[q.id]?.length || 0) > 0 ||
               (customAnswerMap[q.id] || '').trim().length > 0
           ).length;
-          const progressPct = interviewExhausted
+          const isInterviewConfirmed =
+            interviewExhausted || readyForDiagnosis || confidencePercent >= 82;
+          const progressPct = isInterviewConfirmed
             ? 100
             : Math.min(98, Math.max(8, Math.round((answeredCount / totalDisplaySteps) * 100)));
           const activeSelectedList = activeQuestion ? selectedOptionsMap[activeQuestion.id] || [] : [];
@@ -1974,20 +2788,47 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
               </button>
 
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="px-2.5 py-1 rounded-md bg-[#0D3B2E] text-[#FAF6EE] text-[10px] font-bold uppercase tracking-wider tabular-nums">
-                  {interviewExhausted
-                    ? `Completed (${answeredCount} Answered)`
+                <span
+                  className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider tabular-nums ${
+                    isInterviewConfirmed
+                      ? 'bg-[#1B6650] text-[#FAF6EE]'
+                      : 'bg-[#0D3B2E] text-[#FAF6EE]'
+                  }`}
+                >
+                  {isInterviewConfirmed
+                    ? `Diagnosis Confirmed (${answeredCount} Qs)`
                     : `Question ${questionStepIndex + 1} of ${totalDisplaySteps}`}
                 </span>
                 <span
                   className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider border ${
-                    interviewLiveAI
-                      ? 'bg-[#E3EFEA] border-[#1B6650]/40 text-[#0D3B2E]'
-                      : 'bg-amber-50 border-amber-300 text-amber-800'
+                    interviewSource === 'cached_flow'
+                      ? 'bg-[#FDF4DF] border-[#C49A3B] text-[#9E7420]'
+                      : interviewLiveAI
+                        ? 'bg-[#E3EFEA] border-[#1B6650]/40 text-[#0D3B2E]'
+                        : 'bg-amber-50 border-amber-300 text-amber-800'
                   }`}
                 >
-                  {interviewLiveAI ? 'Live AI Doctor' : 'Offline Clinical Mode'}
+                  {interviewSource === 'cached_flow'
+                    ? 'Instant Saved Flow'
+                    : interviewLiveAI
+                      ? 'Live AI Doctor'
+                      : 'Offline Clinical Mode'}
                 </span>
+                {interviewSource === 'cached_flow' && !isInterviewConfirmed && (
+                  <button
+                    type="button"
+                    disabled={isLoadingNextRound}
+                    onClick={() => {
+                      const hist = buildFullHistoryFromTrail(askedQuestionTrail);
+                      setIsLoadingNextRound(true);
+                      void startOrRefreshInterview(pathyMode, hist.length + 1, hist, false, true)
+                        .finally(() => setIsLoadingNextRound(false));
+                    }}
+                    className="px-2.5 py-1 rounded-md bg-white hover:bg-[#FDF4DF] border border-[#C49A3B]/60 text-[#0D3B2E] text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    Ask Fresh AI
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleCopyDifferentialQuestions}
@@ -2065,32 +2906,56 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                     Ask Patient These Questions to Confirm Diagnosis
                   </h4>
                   <p className="text-[11px] text-[#4A645B] mt-0.5 leading-relaxed">
-                    Answer one question at a time and click <strong>Next Question →</strong>. Switching
-                    Ayurveda / Allopathy / Both immediately reloads tailored questions for that pathy.
+                    Answer <strong>2 questions at a time</strong> — Q2 adjusts once based on Q1, then
+                    click <strong>Next 2 Questions →</strong> (remaining questions are optional once
+                    diagnosis is confirmed).
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 bg-[#FAF6EE] p-1 rounded-xl border border-[#E4D9BE] self-start shrink-0">
-                {([
-                  { id: 'ayurveda', label: 'Ayurveda' },
-                  { id: 'allopathy', label: 'Allopathy' },
-                  { id: 'both', label: 'Both' },
-                ] as const).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    disabled={isLoadingNextRound}
-                    onClick={() => void handleSwitchPathyAndReload(tab.id)}
-                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer transition-colors disabled:opacity-50 ${
-                      pathyMode === tab.id
-                        ? 'bg-[#0D3B2E] text-[#FAF6EE]'
-                        : 'text-[#355248] hover:bg-white'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center gap-2 self-start shrink-0">
+                <div className="flex items-center gap-1 bg-[#FAF6EE] p-1 rounded-xl border border-[#C49A3B]/55">
+                  {([
+                    { id: 'en', label: 'EN' },
+                    { id: 'hi', label: 'हिंदी' },
+                  ] as const).map((lang) => (
+                    <button
+                      key={lang.id}
+                      type="button"
+                      disabled={isLoadingNextRound}
+                      onClick={() => void handleSwitchLanguageAndReload(lang.id)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer transition-colors disabled:opacity-50 ${
+                        questionnaireLanguage === lang.id
+                          ? 'bg-[#C49A3B] text-[#09261E]'
+                          : 'text-[#355248] hover:bg-white'
+                      }`}
+                    >
+                      {lang.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-1.5 bg-[#FAF6EE] p-1 rounded-xl border border-[#E4D9BE]">
+                  {([
+                    { id: 'ayurveda', label: 'Ayurveda' },
+                    { id: 'allopathy', label: 'Allopathy' },
+                    { id: 'both', label: 'Both' },
+                  ] as const).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      disabled={isLoadingNextRound}
+                      onClick={() => void handleSwitchPathyAndReload(tab.id)}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer transition-colors disabled:opacity-50 ${
+                        pathyMode === tab.id
+                          ? 'bg-[#0D3B2E] text-[#FAF6EE]'
+                          : 'text-[#355248] hover:bg-white'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -2200,104 +3065,124 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
               </div>
             )}
 
-            {/* Single Active Question Card OR Interview Complete State */}
+            {/* Staged 2-2-2 Diagnostic Questions (Q2 updates once from Q1; Q5-Q6 or post-confirm are Optional) */}
             {isLoadingNextRound ? (
               <div className="p-8 rounded-xl bg-white border border-[#E4D9BE] flex flex-col items-center justify-center gap-2 text-center">
                 <RefreshCw className="w-6 h-6 animate-spin text-[#1B6650]" />
                 <p className="text-xs font-semibold text-[#0D3B2E]">
-                  Analyzing answer &amp; preparing the next unique follow-up question...
+                  Loading next 2 targeted clinical questions...
                 </p>
               </div>
-            ) : interviewExhausted || !activeQuestion ? (
-              <div className="p-6 rounded-xl bg-[#E3EFEA]/70 border-2 border-[#1B6650]/40 text-center space-y-2.5">
-                <CheckCircle2 className="w-8 h-8 text-[#0D3B2E] mx-auto" />
-                <h5 className="font-display text-lg font-semibold text-[#0D3B2E]">
-                  All Diagnostic Questions Completed
+            ) : askedQuestionTrail.length === 0 ? (
+              <div className="p-6 rounded-xl bg-[#E3EFEA]/80 border-2 border-[#1B6650]/50 text-center space-y-2.5">
+                <CheckCircle2 className="w-9 h-9 text-[#0D3B2E] mx-auto" />
+                <h5 className="font-display text-xl font-semibold text-[#0D3B2E]">
+                  Disease &amp; Subtype Confirmed
                 </h5>
-                <p className="text-xs text-[#355248] max-w-md mx-auto leading-relaxed">
-                  You have answered <strong>{answeredCount}</strong> targeted question(s) for{' '}
-                  <strong>{pathyMode === 'both' ? 'Ayurveda + Allopathy' : pathyMode}</strong>.
-                  Confirm now to open the full diagnosis, subtype reasoning, shlokas, and treatment plan.
+                <p className="text-xs font-bold text-[#1B6650]">
+                  {primaryCandidate?.typeOrSubtype || workingHypothesis || diseaseInput}
                 </p>
               </div>
             ) : (
-              <div
-                className={`p-4 sm:p-5 rounded-xl border-2 space-y-3 transition-colors ${
-                  isActiveAnswered
-                    ? 'bg-[#E3EFEA]/55 border-[#1B6650]/50'
-                    : 'bg-white border-[#C49A3B]/45'
-                }`}
-              >
-                <div className="space-y-1.5">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="inline-flex items-center justify-center px-2 h-6 rounded-md bg-[#0D3B2E] text-[#FAF6EE] text-[10.5px] font-bold shrink-0">
-                      Q{questionStepIndex + 1}
-                    </span>
-                    <span
-                      className={`px-2 py-0.5 rounded-md border text-[9.5px] font-bold uppercase tracking-wider ${pathyBadgeClass}`}
+              <div className="space-y-3">
+                {refreshingFollowUpIdx !== null && (
+                  <div className="px-3 py-2 rounded-xl bg-[#FDF4DF] border border-[#C49A3B]/50 text-[11px] font-semibold text-[#0D3B2E] flex items-center gap-2">
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#9E7420]" />
+                    <span>Updating Q2 based on your Q1 answer...</span>
+                  </div>
+                )}
+                {askedQuestionTrail.map((qItem, qIdx) => {
+                  const selList = selectedOptionsMap[qItem.id] || [];
+                  const custText = customAnswerMap[qItem.id] || '';
+                  const isQAnswered = selList.length > 0 || custText.trim().length > 0;
+                  const isOptionalQ = qIdx >= 4 || (isInterviewConfirmed && !isQAnswered);
+                  const qBadgeClass =
+                    qItem.pathy === 'allopathy'
+                      ? 'bg-sky-50 border-sky-300 text-sky-900'
+                      : qItem.pathy === 'ayurveda'
+                        ? 'bg-[#E3EFEA] border-[#1B6650]/40 text-[#0D3B2E]'
+                        : 'bg-[#FDF4DF] border-[#C49A3B]/50 text-[#9E7420]';
+
+                  return (
+                    <div
+                      key={qItem.id}
+                      className={`p-4 rounded-xl border-2 space-y-2.5 transition-colors ${
+                        isQAnswered
+                          ? 'bg-[#E3EFEA]/50 border-[#1B6650]/50'
+                          : isOptionalQ
+                            ? 'bg-[#FAF6EE]/70 border-dashed border-[#C49A3B]/55'
+                            : 'bg-white border-[#C49A3B]/45'
+                      }`}
                     >
-                      {activeQuestion.pathy === 'allopathy'
-                        ? 'Allopathy / Modern'
-                        : activeQuestion.pathy === 'ayurveda'
-                          ? 'Ayurveda'
-                          : 'Integrated'}
-                    </span>
-                    {isActiveAnswered && (
-                      <span className="text-[10px] font-bold text-[#1B6650] inline-flex items-center gap-0.5">
-                        <Check className="w-3 h-3" /> Answered
-                      </span>
-                    )}
-                  </div>
-                  <p className="font-semibold text-[#102A22] text-sm sm:text-base leading-snug break-words">
-                    {activeQuestion.question}
-                  </p>
-                  {activeQuestion.purpose && (
-                    <p className="text-[11px] text-[#4A645B] italic">
-                      Differentiates: {activeQuestion.purpose}
-                    </p>
-                  )}
-                </div>
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="inline-flex items-center justify-center px-2 h-6 rounded-md bg-[#0D3B2E] text-[#FAF6EE] text-[10.5px] font-bold shrink-0">
+                            Q{qIdx + 1}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-md border text-[9.5px] font-bold uppercase tracking-wider ${qBadgeClass}`}>
+                            {qItem.pathy === 'allopathy'
+                              ? 'Allopathy / Modern'
+                              : qItem.pathy === 'ayurveda'
+                                ? 'Ayurveda'
+                                : 'Integrated'}
+                          </span>
+                          {isOptionalQ && (
+                            <span className="px-2 py-0.5 rounded-md bg-[#FDF4DF] border border-[#C49A3B]/50 text-[#9E7420] text-[9.5px] font-bold uppercase tracking-wider">
+                              Optional
+                            </span>
+                          )}
+                          {isQAnswered && (
+                            <span className="text-[10px] font-bold text-[#1B6650] inline-flex items-center gap-0.5">
+                              <Check className="w-3 h-3" /> Answered
+                            </span>
+                          )}
+                        </div>
+                        <p className="font-semibold text-[#102A22] text-sm leading-snug break-words">
+                          {qItem.question}
+                        </p>
+                        {qItem.purpose && (
+                          <p className="text-[11px] text-[#4A645B] italic">
+                            Differentiates: {qItem.purpose}
+                          </p>
+                        )}
+                      </div>
 
-                {/* Unique Question-Specific Options */}
-                <div className="space-y-1.5">
-                  <span className="text-[10px] font-bold text-[#4A645B] uppercase tracking-wider block">
-                    Select matching option(s):
-                  </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {activeQuestion.options.map((opt) => {
-                      const active = activeSelectedList.includes(opt);
-                      return (
-                        <button
-                          key={opt}
-                          type="button"
-                          onClick={() => toggleOptionForQuestion(activeQuestion.id, opt)}
-                          className={`px-3 py-2.5 rounded-xl border text-left text-xs font-medium cursor-pointer transition-colors ${
-                            active
-                              ? 'bg-[#0D3B2E] border-[#0D3B2E] text-[#FAF6EE]'
-                              : 'bg-[#FDF4DF]/70 hover:bg-[#F6ECD1] border-[#C49A3B]/45 text-[#0D3B2E]'
-                          }`}
-                        >
-                          {active ? '✓ ' : '+ '}
-                          {opt}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {qItem.options.map((opt) => {
+                          const active = selList.includes(opt);
+                          return (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() => toggleOptionForQuestion(qItem.id, opt)}
+                              className={`px-3 py-2 rounded-xl border text-left text-xs font-medium cursor-pointer transition-colors ${
+                                active
+                                  ? 'bg-[#0D3B2E] border-[#0D3B2E] text-[#FAF6EE]'
+                                  : 'bg-[#FDF4DF]/70 hover:bg-[#F6ECD1] border-[#C49A3B]/45 text-[#0D3B2E]'
+                              }`}
+                            >
+                              {active ? '✓ ' : '+ '}
+                              {opt}
+                            </button>
+                          );
+                        })}
+                      </div>
 
-                {/* Custom free-text reply */}
-                <input
-                  type="text"
-                  value={activeCustomText}
-                  onChange={(e) =>
-                    setCustomAnswerMap((prev) => ({
-                      ...prev,
-                      [activeQuestion.id]: e.target.value,
-                    }))
-                  }
-                  placeholder="Or type patient's exact reply / additional detail..."
-                  className="w-full min-w-0 px-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs text-[#102A22] focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
-                />
+                      <input
+                        type="text"
+                        value={custText}
+                        onChange={(e) =>
+                          setCustomAnswerMap((prev) => ({
+                            ...prev,
+                            [qItem.id]: e.target.value,
+                          }))
+                        }
+                        placeholder="Or type patient's exact reply..."
+                        className="w-full min-w-0 px-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs text-[#102A22] focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
+                      />
+                    </div>
+                  );
+                })}
               </div>
             )}
 
@@ -2337,15 +3222,18 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
               </div>
 
               <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
-                {!interviewExhausted && activeQuestion && (
+                {!isInterviewConfirmed && questionStage < 3 && (
                   <button
                     type="button"
                     onClick={() => void handleNextQuestion()}
-                    disabled={isLoadingNextRound || isRefreshingPrashna}
-                    className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-[#C49A3B] hover:bg-[#D8B45F] text-[#09261E] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    disabled={isRefreshingPrashna || isLoadingNextRound}
+                    className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-[#C49A3B] hover:bg-[#D8B45F] text-[#09261E] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
-                    <span>Next Question</span>
-                    <ChevronRight className="w-4 h-4" />
+                    <span>
+                      {questionStage === 1
+                        ? 'Next 2 Questions →'
+                        : 'Next 2 Optional Questions →'}
+                    </span>
                   </button>
                 )}
                 <button
@@ -2363,7 +3251,7 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                     <>
                       <CheckCircle2 className="w-4 h-4 text-[#D8B45F]" />
                       <span>
-                        {interviewExhausted || readyForDiagnosis
+                        {isInterviewConfirmed
                           ? 'Confirm Final Diagnosis & Treatments'
                           : 'Confirm Diagnosis Now'}
                       </span>
@@ -2379,99 +3267,108 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
         {/* ================= PAGE 3: DEDICATED DIAGNOSIS, SHLOKAS & TREATMENTS PAGE ================= */}
         {workspaceStep === 'diagnosis' && hasTriggeredDiagnosis && medicsResult && (
           <div className="space-y-4 w-full min-w-0">
-            {/* Dedicated Page Navigation Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE]">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setWorkspaceStep('intake');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-[#FAF6EE] border border-[#E4D9BE] text-[#0D3B2E] text-xs font-semibold cursor-pointer"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>Back to Patient Details</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (interviewQuestions.length > 0) {
-                      setWorkspaceStep('questionnaire');
-                      window.scrollTo({ top: 0, behavior: 'smooth' });
-                    } else {
-                      void handleExecuteMedicsSearch();
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E3EFEA] hover:bg-[#D5E6DE] border border-[#1B6650]/30 text-[#0D3B2E] text-xs font-semibold cursor-pointer"
-                >
-                  <HelpCircle className="w-3.5 h-3.5 text-[#1B6650]" />
-                  <span>
-                    {interviewQuestions.length > 0 ? 'Back to Questionnaire' : 'Re-run AI Questions'}
-                  </span>
-                </button>
-              </div>
-              <span
-                className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider border ${
-                  medicsResult.isLiveAI
-                    ? 'bg-[#E3EFEA] border-[#1B6650]/40 text-[#0D3B2E]'
-                    : 'bg-[#FAF6EE] border-[#E4D9BE] text-[#4A645B]'
-                }`}
+            {/* Dedicated Page Navigation Bar — Single Row */}
+            <div className="flex items-center gap-2 flex-nowrap overflow-x-auto p-2.5 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE]">
+              <button
+                type="button"
+                onClick={() => {
+                  setWorkspaceStep('intake');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-[#FAF6EE] border border-[#E4D9BE] text-[#0D3B2E] text-xs font-semibold cursor-pointer whitespace-nowrap"
               >
-                {medicsResult.isLiveAI ? 'AI Confirmed Report' : 'Clinical Database Report'}
-              </span>
+                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                <span>Back to Patient Details</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (interviewQuestions.length > 0) {
+                    setWorkspaceStep('questionnaire');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  } else {
+                    void handleExecuteMedicsSearch();
+                  }
+                }}
+                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E3EFEA] hover:bg-[#D5E6DE] border border-[#1B6650]/30 text-[#0D3B2E] text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <HelpCircle className="w-3.5 h-3.5 text-[#1B6650] shrink-0" />
+                <span>
+                  {interviewQuestions.length > 0 ? 'Back to Questionnaire' : 'Re-run AI Questions'}
+                </span>
+              </button>
             </div>
 
-            {/* Subtype & Diagnostic Reasoning Banner */}
+            {/* Subtype & Diagnostic Reasoning Banner — Details revealed via View button */}
             {(medicsResult.diagnosisSubtype || primaryCandidate) && (
               <div className="p-4 sm:p-5 rounded-2xl bg-[#0D3B2E] text-[#FAF6EE] border border-[#0D3B2E] space-y-2.5 shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[10px] font-bold uppercase tracking-widest text-[#D8B45F]">
                     Confirmed Diagnosis, Type / Subtype &amp; Reasoning
                   </span>
-                  <span className="px-2 py-0.5 rounded-md bg-[#134E3C] border border-[#D8B45F]/40 text-[10px] font-bold text-[#D8B45F] uppercase">
-                    Pathy:{' '}
-                    {(medicsResult.diagnosisSubtype?.pathyMode || pathyMode) === 'both'
-                      ? 'Ayurveda + Allopathy'
-                      : medicsResult.diagnosisSubtype?.pathyMode || pathyMode}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-md bg-[#134E3C] border border-[#D8B45F]/40 text-[10px] font-bold text-[#D8B45F] uppercase">
+                      Pathy:{' '}
+                      {(medicsResult.diagnosisSubtype?.pathyMode || pathyMode) === 'both'
+                        ? 'Ayurveda + Allopathy'
+                        : medicsResult.diagnosisSubtype?.pathyMode || pathyMode}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowDiagnosisReasoning((v) => !v)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#C49A3B] hover:bg-[#D8B45F] text-[#09261E] text-[10.5px] font-bold cursor-pointer transition-colors"
+                    >
+                      <Eye className="w-3 h-3" />
+                      <span>{showDiagnosisReasoning ? 'Hide' : 'View'}</span>
+                    </button>
+                  </div>
                 </div>
-                <h3 className="font-display text-2xl font-semibold text-[#FAF6EE] break-words">
-                  {medicsResult.diagnosisSubtype?.primaryType ||
-                    primaryCandidate?.typeOrSubtype ||
-                    medicsResult.ayurvedicAnalysis.vyadhiVinischaya}
+                <h3 className="font-display text-xl sm:text-2xl font-semibold text-[#FAF6EE] break-words">
+                  {formatShortDiagnosis(
+                    medicsResult.diagnosisSubtype?.primaryType ||
+                      primaryCandidate?.typeOrSubtype ||
+                      medicsResult.ayurvedicAnalysis.vyadhiVinischaya,
+                    medicsResult.ayurvedicAnalysis.vyadhiVinischaya,
+                    durationInput
+                  )}
                 </h3>
-                <p className="text-xs text-[#FAF6EE]/90 leading-relaxed">
-                  <strong className="text-[#D8B45F]">Why this diagnosis &amp; type:</strong>{' '}
-                  {medicsResult.diagnosisSubtype?.reasoning ||
-                    primaryCandidate?.reasoning ||
-                    medicsResult.doctorVerificationSummary}
-                </p>
-                {(medicsResult.diagnosisSubtype?.ayurvedicType ||
-                  medicsResult.diagnosisSubtype?.modernType ||
-                  primaryCandidate?.ayurvedicType ||
-                  primaryCandidate?.modernType) && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-[#1B6650]/60 text-xs">
-                    {(medicsResult.diagnosisSubtype?.ayurvedicType || primaryCandidate?.ayurvedicType) && (
-                      <div className="p-2.5 rounded-xl bg-[#09261E]/60 border border-[#1B6650]/40">
-                        <span className="text-[9.5px] font-bold uppercase tracking-wider text-[#D8B45F] block">
-                          Ayurvedic Classification / Type
-                        </span>
-                        <span className="text-[#FAF6EE] font-medium">
-                          {medicsResult.diagnosisSubtype?.ayurvedicType ||
-                            primaryCandidate?.ayurvedicType}
-                        </span>
-                      </div>
-                    )}
-                    {(medicsResult.diagnosisSubtype?.modernType || primaryCandidate?.modernType) && (
-                      <div className="p-2.5 rounded-xl bg-[#09261E]/60 border border-[#1B6650]/40">
-                        <span className="text-[9.5px] font-bold uppercase tracking-wider text-[#D8B45F] block">
-                          Modern / Allopathic Classification / Type
-                        </span>
-                        <span className="text-[#FAF6EE] font-medium">
-                          {medicsResult.diagnosisSubtype?.modernType ||
-                            primaryCandidate?.modernType}
-                        </span>
+                {showDiagnosisReasoning && (
+                  <div className="space-y-2.5 pt-2 border-t border-[#1B6650]/60">
+                    <p className="text-xs text-[#FAF6EE]/90 leading-relaxed">
+                      <strong className="text-[#D8B45F]">Why this diagnosis &amp; type:</strong>{' '}
+                      {medicsResult.diagnosisSubtype?.reasoning ||
+                        primaryCandidate?.reasoning ||
+                        medicsResult.doctorVerificationSummary}
+                    </p>
+                    {(medicsResult.diagnosisSubtype?.ayurvedicType ||
+                      medicsResult.diagnosisSubtype?.modernType ||
+                      primaryCandidate?.ayurvedicType ||
+                      primaryCandidate?.modernType) && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                        {showAyurvedaSection &&
+                          (medicsResult.diagnosisSubtype?.ayurvedicType || primaryCandidate?.ayurvedicType) && (
+                            <div className="p-2.5 rounded-xl bg-[#09261E]/60 border border-[#1B6650]/40">
+                              <span className="text-[9.5px] font-bold uppercase tracking-wider text-[#D8B45F] block">
+                                Ayurvedic Classification / Type
+                              </span>
+                              <span className="text-[#FAF6EE] font-medium">
+                                {medicsResult.diagnosisSubtype?.ayurvedicType ||
+                                  primaryCandidate?.ayurvedicType}
+                              </span>
+                            </div>
+                          )}
+                        {showModernDrugsSection &&
+                          (medicsResult.diagnosisSubtype?.modernType || primaryCandidate?.modernType) && (
+                            <div className="p-2.5 rounded-xl bg-[#09261E]/60 border border-[#1B6650]/40">
+                              <span className="text-[9.5px] font-bold uppercase tracking-wider text-[#D8B45F] block">
+                                Modern / Allopathic Classification / Type
+                              </span>
+                              <span className="text-[#FAF6EE] font-medium">
+                                {medicsResult.diagnosisSubtype?.modernType ||
+                                  primaryCandidate?.modernType}
+                              </span>
+                            </div>
+                          )}
                       </div>
                     )}
                   </div>
@@ -2497,24 +3394,41 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
 
             {/* Doctor Review Banner with Save Prescription & Save Draft Buttons */}
             <div className="p-4 rounded-2xl bg-[#FDF4DF] border border-[#C49A3B]/50 text-[#102A22] text-xs flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <ShieldCheck className="w-4 h-4 text-[#9E7420] shrink-0 mt-0.5" />
-                <span className="leading-relaxed break-words">
+              <div className="flex flex-col gap-1.5 min-w-0">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-[#9E7420] shrink-0" />
                   <strong className="text-[#0D3B2E]">
-                    {doctorInfo?.name || 'Dr. Ravi Shankar (BAMS)'} Clinical Suggestion:
-                  </strong>{' '}
-                  Review the therapy below, tick desired medicines &amp; investigations, choose classical Acharya reference, and open the official clinic prescription pad.
-                </span>
+                    {doctorInfo?.name || 'Dr. Ravi Shankar (BAMS)'} Clinical Suggestion
+                  </strong>
+                  <button
+                    type="button"
+                    onClick={() => setShowClinicalSuggestionInfo((v) => !v)}
+                    aria-label="Clinical suggestion guidance"
+                    title="View clinical review instructions"
+                    className="w-5 h-5 rounded-full bg-[#0D3B2E] text-[#FAF6EE] inline-flex items-center justify-center text-[10px] font-bold cursor-pointer hover:bg-[#134E3C] shrink-0"
+                  >
+                    i
+                  </button>
+                </div>
+                {showClinicalSuggestionInfo && (
+                  <p className="text-[11.5px] text-[#355248] leading-relaxed pl-6">
+                    Review the therapy below, tick desired medicines &amp; investigations, choose classical Acharya reference, and open the official clinic prescription pad.
+                  </p>
+                )}
               </div>
               <div className="flex items-center gap-2 shrink-0 flex-wrap">
                 {onSavePrescriptionToArchive && (
                   <button
                     type="button"
                     onClick={handleSaveCurrentToArchive}
-                    className="px-3 py-2 rounded-xl border border-[#1B6650]/40 bg-white hover:bg-[#E3EFEA] text-[#0D3B2E] text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+                    className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      archivedFeedback
+                        ? 'border-[#1B6650] bg-[#E3EFEA] text-[#0D3B2E]'
+                        : 'border-[#1B6650]/40 bg-white hover:bg-[#E3EFEA] text-[#0D3B2E]'
+                    }`}
                   >
-                    <BookmarkCheck className="w-3.5 h-3.5" />
-                    <span>Archive</span>
+                    <BookmarkCheck className="w-3.5 h-3.5 text-[#1B6650]" />
+                    <span>{archivedFeedback ? 'Saved to Archive ✓' : 'Archive'}</span>
                   </button>
                 )}
                 {onSaveDraftPrescription && (
@@ -2545,8 +3459,8 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
             {/* Follow-up Duration & Email Note Slot (passed from ConsultationView) */}
             {followUpSlot && <div className="w-full min-w-0">{followUpSlot}</div>}
 
-            {/* Send Ticked Medications & Discounted Store Link on WhatsApp */}
-            <div className="p-4 rounded-2xl bg-[#E3EFEA]/70 border border-[#1B6650]/35 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            {/* Send Ticked Medications & Discounted Store Link via WhatsApp & Email */}
+            <div className="p-4 rounded-2xl bg-[#E3EFEA]/70 border border-[#1B6650]/35 space-y-3">
               <div className="min-w-0 space-y-0.5">
                 <div className="text-xs font-bold text-[#0D3B2E] flex items-center gap-1.5">
                   <MessageCircle className="w-4 h-4 text-[#1B6650] shrink-0" />
@@ -2554,54 +3468,101 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                 </div>
                 <p className="text-[11px] text-[#355248] break-words">
                   Sends <strong>{tickedWhatsAppMedicines.length}</strong> ticked medicine(s)
-                  {followUpDurationLabel ? ` · Follow-up: ${followUpDurationLabel}` : ''} · Store:{' '}
-                  <a
-                    href={AYURVEEZ_MEDICATIONS_STORE_URL}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-semibold text-[#1B6650] underline inline-flex items-center gap-0.5"
-                  >
-                    <span>ayurveez-healthcare.vercel.app/medications</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
+                  {tickedInvestigationsList.length > 0
+                    ? ` · ${tickedInvestigationsList.length} investigation(s) + upload link`
+                    : ''}
+                  {followUpDurationLabel ? ` · Follow-up: ${followUpDurationLabel}` : ''} · Order Desk:{' '}
+                  {medicineFulfillmentMode === 'self' && doctorWhatsapp.replace(/\D/g, '').slice(-10).length === 10 ? (
+                    <a
+                      href={`https://wa.me/91${doctorWhatsapp.replace(/\D/g, '').slice(-10)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold text-[#1B6650] underline inline-flex items-center gap-0.5"
+                    >
+                      <span>Doctor WhatsApp +91 {doctorWhatsapp.replace(/\D/g, '').slice(-10)}</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  ) : (
+                    <a
+                      href={AYURVEEZ_MEDICATIONS_STORE_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold text-[#1B6650] underline inline-flex items-center gap-0.5"
+                    >
+                      <span>WhatsApp +91 8271890090</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
                 </p>
               </div>
-              <a
-                href={patientWhatsAppUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-[#1B6650] hover:bg-[#0D3B2E] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors"
-              >
-                <MessageCircle className="w-4 h-4" />
-                <span>Send on WhatsApp</span>
-              </a>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={effectiveShareNote}
+                  onChange={(e) => setEffectiveShareNote(e.target.value)}
+                  placeholder={`Optional note for patient (${patientEmailAddress || patientPhoneForWhatsApp || 'WhatsApp / Email'})...`}
+                  className="flex-1 min-w-0 px-3.5 py-2 rounded-xl bg-white border border-[#1B6650]/30 text-xs text-[#102A22] focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25"
+                />
+                <div className="flex flex-wrap sm:flex-nowrap gap-2 shrink-0">
+                  <a
+                    href={patientWhatsAppUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-[#1B6650] hover:bg-[#0D3B2E] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    <span>Send WhatsApp</span>
+                  </a>
+                  {onSendPatientEmail && (
+                    <button
+                      type="button"
+                      disabled={sendEmailBusy || !patientEmailAddress}
+                      onClick={() => void onSendPatientEmail(buildCurrentActionPayload(), effectiveShareNote)}
+                      className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+                    >
+                      <Mail className="w-4 h-4 text-[#D8B45F]" />
+                      <span>{sendEmailBusy ? 'Sending...' : 'Send Email'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
 
-            {/* Quick Actions Bar Directly Above Classical Ayurvedic Box */}
-            <div className="flex items-center justify-start flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => setIsDDxModalOpen(true)}
-                className="w-full sm:w-auto inline-flex items-center justify-center sm:justify-start flex-wrap gap-2 px-4 py-2.5 rounded-xl bg-[#E3EFEA] hover:bg-[#D5E6DE] border border-[#1B6650]/30 text-[#0D3B2E] text-xs font-bold cursor-pointer transition-colors"
-              >
-                <Search className="w-4 h-4 text-[#1B6650] shrink-0" />
-                <span>Differential Diagnosis (Vyavacchedaka Nidana)</span>
-                <span className="text-[10px] px-2 py-0.5 rounded-md bg-[#0D3B2E] text-[#FAF6EE] font-semibold">
-                  Popup Clinical Guide
-                </span>
-              </button>
-            </div>
+            {/* Quick Actions Bar Directly Above Classical Ayurvedic Box (Hidden in Allopathy-only mode) */}
+            {showAyurvedaSection && (
+              <div className="flex items-center justify-start flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsDDxModalOpen(true)}
+                  className="w-full sm:w-auto inline-flex items-center justify-center sm:justify-start flex-wrap gap-2 px-4 py-2.5 rounded-xl bg-[#E3EFEA] hover:bg-[#D5E6DE] border border-[#1B6650]/30 text-[#0D3B2E] text-xs font-bold cursor-pointer transition-colors"
+                >
+                  <Search className="w-4 h-4 text-[#1B6650] shrink-0" />
+                  <span>Differential Diagnosis (Vyavacchedaka Nidana)</span>
+                  <span className="text-[10px] px-2 py-0.5 rounded-md bg-[#0D3B2E] text-[#FAF6EE] font-semibold">
+                    Popup Clinical Guide
+                  </span>
+                </button>
+              </div>
+            )}
 
-            {/* 1. AYURVEDIC SECTION (ALWAYS FIRST PRIORITY) */}
+            {/* 1. AYURVEDIC SECTION (Hidden when Allopathy-only is selected) */}
+            {showAyurvedaSection && (
             <div className="w-full min-w-0 p-4 sm:p-5 rounded-2xl border border-[#1B6650]/35 bg-[#FDFBF6] shadow-sm space-y-4">
               {/* Header with Acharya Reference Dropdown */}
               <div className="flex flex-col md:flex-row md:items-center md:justify-between border-b border-[#E4D9BE] pb-3 gap-3">
-                <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="min-w-0 flex-1 space-y-1">
                   <span className="text-[10px] font-bold text-[#1B6650] uppercase tracking-widest block">
                     1. Classical Ayurvedic Diagnosis &amp; Chikitsa (Priority)
                   </span>
-                  <h3 className="font-display text-2xl sm:text-3xl font-semibold text-[#0D3B2E] mt-0.5 break-words">
-                    {diseaseInput.trim() || medicsResult.ayurvedicAnalysis.vyadhiVinischaya}
+                  <h3 className="font-display text-xl sm:text-2xl font-semibold text-[#0D3B2E] leading-tight break-words">
+                    {formatShortDiagnosis(
+                      diseaseInput.trim() ||
+                        medicsResult.diagnosisSubtype?.primaryType ||
+                        medicsResult.ayurvedicAnalysis.vyadhiVinischaya,
+                      medicsResult.ayurvedicAnalysis.vyadhiVinischaya,
+                      durationInput
+                    )}
                   </h3>
                 </div>
 
@@ -2693,52 +3654,7 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                 </div>
               )}
 
-              {/* Confirmed / Editable Diagnosis & Moved Quick Clinical Disease Preset (70 Diseases A-Z) */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 p-3.5 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] text-xs">
-                <div className="space-y-1.5 min-w-0">
-                  <label className="text-[10.5px] font-bold text-[#0D3B2E] uppercase tracking-wider block">
-                    Confirmed Diagnosis (Edit or Enter Manually):
-                  </label>
-                  <input
-                    type="text"
-                    value={diseaseInput}
-                    onChange={(e) => setDiseaseInput(e.target.value)}
-                    placeholder={medicsResult.ayurvedicAnalysis.vyadhiVinischaya || 'Enter diagnosed disease...'}
-                    className="w-full min-w-0 px-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm font-semibold text-[#102A22] focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
-                  />
-                </div>
-                <div className="space-y-1.5 min-w-0">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span className="text-[10.5px] font-bold text-[#0D3B2E] uppercase tracking-wider flex items-center gap-1.5">
-                      <ListFilter className="w-3.5 h-3.5 text-[#9E7420] shrink-0" />
-                      <span>Quick Clinical Disease Preset ({CLINICAL_DISEASE_PRESETS.length} Diseases A-Z):</span>
-                    </span>
-                    {selectedPresetId && (
-                      <button
-                        type="button"
-                        onClick={handleFillPresetDefaultSymptoms}
-                        className="text-[10.5px] font-semibold text-[#1B6650] hover:underline cursor-pointer"
-                      >
-                        + Fill Sample Symptoms
-                      </button>
-                    )}
-                  </div>
-                  <select
-                    value={selectedPresetId}
-                    onChange={(e) => handleSelectPreset(e.target.value)}
-                    className="w-full min-w-0 px-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs font-medium text-[#102A22] cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
-                  >
-                    <option value="">
-                      -- Choose Disease Preset ({CLINICAL_DISEASE_PRESETS.length} Conditions A-Z) --
-                    </option>
-                    {CLINICAL_DISEASE_PRESETS.map((preset) => (
-                      <option key={preset.id} value={preset.id}>
-                        {preset.name} [{preset.category}]
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+              {/* Confirmed Diagnosis & Quick Clinical Disease Preset moved to Intake/Manual Diagnosis step */}
 
               {/* Age-Gated Wrapper for Kashyapa Samhita (Blurred by default for age >= 19 yrs) */}
               <div className="relative space-y-4">
@@ -2777,25 +3693,38 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
 
                 <div className={shouldBlurKashyapa ? 'blur-md select-none pointer-events-none space-y-4' : 'space-y-4'}>
 
-              {/* Active Acharya Disease Reference & Chikitsa Reference Summary Box */}
+              {/* Active Acharya Disease Reference & Chikitsa Reference Summary Box (Collapsible) */}
               {activeAcharyaProto && (
-                <div className="p-3.5 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] text-xs space-y-2.5">
-                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                    <span className="text-[11px] uppercase font-bold text-[#0D3B2E] tracking-wider">
-                      Selected Authority: {activeAcharyaProto.acharyaName}
-                    </span>
-                    <span
-                      className={`self-start sm:self-center px-2.5 py-0.5 rounded-md text-[10px] font-bold ${
-                        isDiseaseMentionedByAcharya
-                          ? 'bg-[#E3EFEA] text-[#0D3B2E] border border-[#1B6650]/30'
-                          : 'bg-rose-50 text-rose-800 border border-rose-200'
-                      }`}
-                    >
-                      {isDiseaseMentionedByAcharya
-                        ? '✓ Directly Mentioned in This Samhita'
-                        : 'NA — Not Mentioned as Separate Vyadhi by This Acharya'}
-                    </span>
-                  </div>
+                <div className="rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] text-xs overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowSelectedAuthority((v) => !v)}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[#F2EBD9]/60"
+                  >
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <span className="text-[11px] uppercase font-bold text-[#0D3B2E] tracking-wider">
+                        Selected Authority: {activeAcharyaProto.acharyaName}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                          isDiseaseMentionedByAcharya
+                            ? 'bg-[#E3EFEA] text-[#0D3B2E] border border-[#1B6650]/30'
+                            : 'bg-rose-50 text-rose-800 border border-rose-200'
+                        }`}
+                      >
+                        {isDiseaseMentionedByAcharya
+                          ? '✓ Directly Mentioned'
+                          : 'NA'}
+                      </span>
+                    </div>
+                    {showSelectedAuthority ? (
+                      <ChevronUp className="w-4 h-4 text-[#0D3B2E] shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-[#0D3B2E] shrink-0" />
+                    )}
+                  </button>
+                  {showSelectedAuthority && (
+                    <div className="px-3.5 pb-3.5 pt-2 border-t border-[#E4D9BE] space-y-2.5">
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                     <div className="p-3 rounded-xl bg-white border border-[#E4D9BE] min-w-0">
@@ -2840,6 +3769,8 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                             </button>
                           ))}
                       </div>
+                    </div>
+                  )}
                     </div>
                   )}
                 </div>
@@ -2914,18 +3845,34 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                 </div>
               </div>
 
-              {/* Classical Disease Shloka Box (Supports Left/Right Sliding Across All Acharyas) */}
-              <div className="p-4 rounded-xl bg-[#FDF4DF]/60 border border-[#C49A3B]/50 space-y-2">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                  <span className="text-[10.5px] font-bold text-[#9E7420] uppercase tracking-wider flex items-center gap-1.5">
+              {/* Classical Disease Shloka Box (Collapsible) */}
+              <div className="rounded-xl bg-[#FDF4DF]/60 border border-[#C49A3B]/50 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowDiseaseShloka((v) => !v)}
+                  className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[#F6ECD1]/60"
+                >
+                  <span className="text-[10.5px] font-bold text-[#9E7420] uppercase tracking-wider flex items-center gap-1.5 min-w-0">
                     <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                    <span>
+                    <span className="truncate">
                       Classical Samhita Disease Shloka (
                       {isAllAcharyaView
                         ? (diseaseShlokasList[safeDiseaseShlokaIdx]?.acharyaLabel || 'All Acharyas')
                         : activeAuthorityLabel}
-                      ):
+                      )
                     </span>
+                  </span>
+                  {showDiseaseShloka ? (
+                    <ChevronUp className="w-4 h-4 text-[#9E7420] shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-[#9E7420] shrink-0" />
+                  )}
+                </button>
+                {showDiseaseShloka && (
+                  <div className="px-4 pb-4 pt-2 border-t border-[#C49A3B]/30 space-y-2">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <span className="text-[10px] font-semibold text-[#9E7420]">
+                    Reference Verse
                   </span>
                   <div className="flex items-center gap-2 flex-wrap">
                     {diseaseShlokasList.length > 1 && (
@@ -2991,16 +3938,34 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                     </div>
                   </>
                 )}
+                  </div>
+                )}
               </div>
 
-              {/* Chikitsa Sutra & Multiple Treatment Shlokas Carousel */}
-              <div className="p-4 rounded-2xl bg-[#E3EFEA]/65 border border-[#1B6650]/35 text-xs space-y-2.5 min-w-0">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                  <span className="font-bold text-[#0D3B2E] uppercase tracking-wider text-[10.5px] flex items-center gap-1.5 break-words">
+              {/* Chikitsa Sutra & Multiple Treatment Shlokas Carousel (Collapsible) */}
+              <div className="rounded-2xl bg-[#E3EFEA]/65 border border-[#1B6650]/35 text-xs min-w-0 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowChikitsaShlokas((v) => !v)}
+                  className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[#D5E6DE]/60"
+                >
+                  <span className="font-bold text-[#0D3B2E] uppercase tracking-wider text-[10.5px] flex items-center gap-1.5 break-words min-w-0">
                     <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      Chikitsa Sutra &amp; Treatment Shlokas ({activeAuthorityLabel}):
+                    <span className="truncate">
+                      Chikitsa Sutra &amp; Treatment Shlokas ({activeAuthorityLabel})
                     </span>
+                  </span>
+                  {showChikitsaShlokas ? (
+                    <ChevronUp className="w-4 h-4 text-[#0D3B2E] shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-[#0D3B2E] shrink-0" />
+                  )}
+                </button>
+                {showChikitsaShlokas && (
+                  <div className="px-4 pb-4 pt-2 border-t border-[#1B6650]/25 space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <span className="text-[10px] font-semibold text-[#1B6650]">
+                    Chikitsa References
                   </span>
 
                   {isDiseaseMentionedByAcharya && chikitsaShlokasList.length > 1 ? (
@@ -3135,20 +4100,84 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                     {currentChikitsaSutra}
                   </p>
                 )}
+                  </div>
+                )}
               </div>
 
               {/* Shamana Chikitsa */}
               <div className="space-y-2.5 min-w-0">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-[#0D3B2E] break-words">
-                    Shamana Aushadha — Complete Textbook Formulations ({activeAuthorityLabel})
-                  </h4>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-[#0D3B2E] break-words">
+                      Shamana Aushadha — Complete Textbook Formulations ({activeAuthorityLabel})
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddShamana((v) => !v)}
+                      title="Add custom Ayurvedic medicine"
+                      aria-label="Add custom Ayurvedic medicine"
+                      className="w-6 h-6 rounded-full bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] inline-flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                   <span className="text-[10.5px] text-[#4A645B] font-medium">
                     {currentShamana.length > 0
-                      ? `${currentShamana.length} ${isAllAcharyaView ? 'Unique Combined Yogas' : 'Textbook Yogas'} • Tick to include in Rx`
+                      ? `${currentShamana.length} ${isAllAcharyaView ? 'Unique Combined Yogas' : 'Textbook Yogas'} • Click text to edit`
                       : 'NA for this Acharya'}
                   </span>
                 </div>
+
+                {showAddShamana && (
+                  <div className="p-3 rounded-xl bg-white border border-[#1B6650]/45 space-y-2 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                      <input
+                        type="text"
+                        value={newShamana.medicineName}
+                        onChange={(e) => setNewShamana((p) => ({ ...p, medicineName: e.target.value }))}
+                        placeholder="Medicine name *"
+                        className="px-2.5 py-1.5 rounded-lg border border-[#E4D9BE] text-xs text-[#102A22]"
+                      />
+                      <input
+                        type="text"
+                        value={newShamana.dosage}
+                        onChange={(e) => setNewShamana((p) => ({ ...p, dosage: e.target.value }))}
+                        placeholder="Dose (e.g. 2 tab / 5g)"
+                        className="px-2.5 py-1.5 rounded-lg border border-[#E4D9BE] text-xs text-[#102A22]"
+                      />
+                      <input
+                        type="text"
+                        value={newShamana.anupana}
+                        onChange={(e) => setNewShamana((p) => ({ ...p, anupana: e.target.value }))}
+                        placeholder="Anupana (optional)"
+                        className="px-2.5 py-1.5 rounded-lg border border-[#E4D9BE] text-xs text-[#102A22]"
+                      />
+                      <input
+                        type="text"
+                        value={newShamana.timing}
+                        onChange={(e) => setNewShamana((p) => ({ ...p, timing: e.target.value }))}
+                        placeholder="Timing (e.g. BD after food)"
+                        className="px-2.5 py-1.5 rounded-lg border border-[#E4D9BE] text-xs text-[#102A22]"
+                      />
+                    </div>
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowAddShamana(false)}
+                        className="px-3 py-1 rounded-lg border border-[#E4D9BE] text-[11px] font-semibold text-[#355248] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleAddCustomShamana}
+                        className="px-3 py-1 rounded-lg bg-[#0D3B2E] text-[#FAF6EE] text-[11px] font-bold cursor-pointer"
+                      >
+                        Add Medicine
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {currentShamana.length === 0 ? (
                   <div className="p-4 rounded-2xl bg-[#FAF6EE] border border-[#E4D9BE] text-center space-y-1">
@@ -3171,6 +4200,19 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                             ? `${currentShloka.sourceBook} (${currentShloka.chapterAndVerse})`
                             : 'Classical Samhita');
                       const isChecked = confirmedMedicines[med.medicineName] !== false;
+                      const isEditingField = (field: 'medicineName' | 'dosage' | 'anupana' | 'timing') =>
+                        editingShamana?.idx === idx &&
+                        editingShamana?.origName === med.medicineName &&
+                        editingShamana?.field === field;
+                      const startEdit = (
+                        e: React.MouseEvent,
+                        field: 'medicineName' | 'dosage' | 'anupana' | 'timing',
+                        value: string
+                      ) => {
+                        e.stopPropagation();
+                        setEditingShamana({ idx, origName: med.medicineName, field, value });
+                      };
+
                       return (
                         <div
                           key={idx}
@@ -3196,9 +4238,31 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                                   {medRef}
                                 </span>
                               </div>
-                              <h5 className="text-xs font-bold text-[#102A22] mt-1 break-words">
-                                {med.medicineName}
-                              </h5>
+                              {isEditingField('medicineName') ? (
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={editingShamana!.value}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) =>
+                                    setEditingShamana((p) => (p ? { ...p, value: e.target.value } : null))
+                                  }
+                                  onBlur={commitShamanaEdit}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') commitShamanaEdit();
+                                    if (e.key === 'Escape') setEditingShamana(null);
+                                  }}
+                                  className="mt-1 w-full px-2 py-1 rounded-lg bg-white border border-[#1B6650] text-xs font-bold text-[#102A22] focus:outline-none"
+                                />
+                              ) : (
+                                <h5
+                                  onClick={(e) => startEdit(e, 'medicineName', med.medicineName)}
+                                  title="Click to edit medicine name"
+                                  className="text-xs font-bold text-[#102A22] mt-1 break-words hover:underline decoration-dashed decoration-[#1B6650]/60 cursor-text"
+                                >
+                                  {med.medicineName}
+                                </h5>
+                              )}
                             </div>
                             <span
                               className={`w-4 h-4 rounded-md flex items-center justify-center text-[10px] font-bold shrink-0 mt-0.5 ${
@@ -3213,13 +4277,88 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
 
                           <div className="mt-2 space-y-0.5 text-[11px] text-[#355248] break-words">
                             <p>
-                              <strong className="text-[#102A22]">Dose:</strong> {med.dosage}
+                              <strong className="text-[#102A22]">Dose:</strong>{' '}
+                              {isEditingField('dosage') ? (
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={editingShamana!.value}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) =>
+                                    setEditingShamana((p) => (p ? { ...p, value: e.target.value } : null))
+                                  }
+                                  onBlur={commitShamanaEdit}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') commitShamanaEdit();
+                                    if (e.key === 'Escape') setEditingShamana(null);
+                                  }}
+                                  className="px-1.5 py-0.5 rounded bg-white border border-[#1B6650] text-[11px] text-[#102A22] w-40 focus:outline-none"
+                                />
+                              ) : (
+                                <span
+                                  onClick={(e) => startEdit(e, 'dosage', med.dosage)}
+                                  title="Click to edit dose"
+                                  className="hover:underline decoration-dashed cursor-text"
+                                >
+                                  {med.dosage}
+                                </span>
+                              )}
                             </p>
                             <p>
-                              <strong className="text-[#102A22]">Anupana:</strong> {med.anupana}
+                              <strong className="text-[#102A22]">Anupana:</strong>{' '}
+                              {isEditingField('anupana') ? (
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={editingShamana!.value}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) =>
+                                    setEditingShamana((p) => (p ? { ...p, value: e.target.value } : null))
+                                  }
+                                  onBlur={commitShamanaEdit}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') commitShamanaEdit();
+                                    if (e.key === 'Escape') setEditingShamana(null);
+                                  }}
+                                  className="px-1.5 py-0.5 rounded bg-white border border-[#1B6650] text-[11px] text-[#102A22] w-40 focus:outline-none"
+                                />
+                              ) : (
+                                <span
+                                  onClick={(e) => startEdit(e, 'anupana', med.anupana)}
+                                  title="Click to edit anupana"
+                                  className="hover:underline decoration-dashed cursor-text"
+                                >
+                                  {med.anupana}
+                                </span>
+                              )}
                             </p>
                             <p>
-                              <strong className="text-[#102A22]">Timing:</strong> {med.timing}
+                              <strong className="text-[#102A22]">Timing:</strong>{' '}
+                              {isEditingField('timing') ? (
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={editingShamana!.value}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) =>
+                                    setEditingShamana((p) => (p ? { ...p, value: e.target.value } : null))
+                                  }
+                                  onBlur={commitShamanaEdit}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') commitShamanaEdit();
+                                    if (e.key === 'Escape') setEditingShamana(null);
+                                  }}
+                                  className="px-1.5 py-0.5 rounded bg-white border border-[#1B6650] text-[11px] text-[#102A22] w-40 focus:outline-none"
+                                />
+                              ) : (
+                                <span
+                                  onClick={(e) => startEdit(e, 'timing', med.timing)}
+                                  title="Click to edit timing"
+                                  className="hover:underline decoration-dashed cursor-text"
+                                >
+                                  {med.timing}
+                                </span>
+                              )}
                             </p>
                             <p className="text-[10.5px] text-[#4A645B] italic pt-0.5">
                               {med.indications}
@@ -3235,26 +4374,84 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
               {/* Shodhana (Panchakarma) & Para-Surgical */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs min-w-0">
                 <div className="p-3.5 rounded-2xl bg-[#FAF6EE] border border-[#E4D9BE] space-y-2 min-w-0">
-                  <div className="flex flex-wrap items-center justify-between gap-1">
-                    <span className="text-[10px] font-bold text-[#1B6650] uppercase tracking-wider block">
-                      Shodhana Chikitsa (Panchakarma Protocols)
-                    </span>
-                    <span className="text-[10px] text-[#4A645B] font-medium">Tick to include in Rx</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-[#E4D9BE]">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-bold text-[#1B6650] uppercase tracking-wider block">
+                        Shodhana Chikitsa (Panchakarma Protocols)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowAddShodhana((v) => !v)}
+                        title="Add custom Panchakarma procedure"
+                        aria-label="Add custom Panchakarma procedure"
+                        className="w-5 h-5 rounded-full bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] inline-flex items-center justify-center cursor-pointer shrink-0"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+                    <label className="inline-flex items-center gap-1.5 text-[10.5px] font-bold text-[#0D3B2E] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={
+                          currentShodhana.length > 0 &&
+                          currentShodhana.some((s) => confirmedShodhana[s.procedure] !== false)
+                        }
+                        onChange={(e) => {
+                          const includeAll = e.target.checked;
+                          const next: Record<string, boolean> = { ...confirmedShodhana };
+                          currentShodhana.forEach((s) => {
+                            next[s.procedure] = includeAll;
+                          });
+                          setConfirmedShodhana(next);
+                        }}
+                        className="w-3.5 h-3.5 accent-[#0D3B2E] cursor-pointer"
+                      />
+                      <span>Prescribe Panchakarma</span>
+                    </label>
                   </div>
+
+                  {showAddShodhana && (
+                    <div className="p-2.5 rounded-xl bg-white border border-[#1B6650]/45 space-y-2 text-xs">
+                      <input
+                        type="text"
+                        value={newShodhana.procedure}
+                        onChange={(e) => setNewShodhana((p) => ({ ...p, procedure: e.target.value }))}
+                        placeholder="Panchakarma procedure name *"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#E4D9BE] text-xs text-[#102A22]"
+                      />
+                      <input
+                        type="text"
+                        value={newShodhana.details}
+                        onChange={(e) => setNewShodhana((p) => ({ ...p, details: e.target.value }))}
+                        placeholder="Protocol / duration / notes (optional)"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#E4D9BE] text-xs text-[#102A22]"
+                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowAddShodhana(false)}
+                          className="px-2.5 py-1 rounded-lg border border-[#E4D9BE] text-[10.5px] font-semibold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleAddCustomShodhana}
+                          className="px-2.5 py-1 rounded-lg bg-[#0D3B2E] text-[#FAF6EE] text-[10.5px] font-bold cursor-pointer"
+                        >
+                          Add Procedure
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="space-y-1.5">
                     {currentShodhana.map((shodh, idx) => {
                       const isChecked = confirmedShodhana[shodh.procedure] !== false;
                       return (
-                        <div
+                        <label
                           key={idx}
-                          onClick={() =>
-                            setConfirmedShodhana({
-                              ...confirmedShodhana,
-                              [shodh.procedure]: !isChecked,
-                            })
-                          }
-                          className={`p-2.5 rounded-xl border transition-all cursor-pointer min-w-0 ${
+                          className={`block p-2.5 rounded-xl border transition-all cursor-pointer min-w-0 ${
                             isChecked
                               ? 'bg-[#E3EFEA]/70 border-[#1B6650]/40'
                               : 'opacity-55 bg-white border-[#E4D9BE]'
@@ -3274,17 +4471,19 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                                 </span>
                               )}
                             </div>
-                            <span
-                              className={`w-4 h-4 rounded-md flex items-center justify-center text-[10px] font-bold shrink-0 ${
-                                isChecked
-                                  ? 'bg-[#0D3B2E] text-white'
-                                  : 'border border-[#4A645B]/50 text-transparent'
-                              }`}
-                            >
-                              ✓
-                            </span>
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() =>
+                                setConfirmedShodhana({
+                                  ...confirmedShodhana,
+                                  [shodh.procedure]: !isChecked,
+                                })
+                              }
+                              className="w-4 h-4 mt-0.5 accent-[#0D3B2E] cursor-pointer shrink-0"
+                            />
                           </div>
-                        </div>
+                        </label>
                       );
                     })}
                   </div>
@@ -3344,31 +4543,84 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                 </div>
               </div>
             </div>
+            )}
 
-            {/* 2. MODERN MEDICINE EVIDENCE & INVESTIGATIONS */}
+            {/* 2. INVESTIGATIONS & MODERN MEDICINE (In Ayurveda-only mode: shows ONLY Investigations, hides Allopathy meds) */}
             <div className="p-4 sm:p-5 rounded-3xl border border-[#E4D9BE] bg-[#FDFBF6] transition-all shadow-xs space-y-4 min-w-0">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-[#E4D9BE] pb-3 gap-2">
                 <div className="min-w-0">
                   <span className="text-[10px] font-bold text-[#1B6650] uppercase tracking-widest block">
-                    2. Modern Medicine Clinical Correlation &amp; Standard of Care
+                    {showModernDrugsSection
+                      ? '2. Modern Medicine Clinical Correlation & Standard of Care'
+                      : 'Diagnostic Investigations Prescribed for This Disease'}
                   </span>
                   <h4 className="text-sm font-bold text-[#0D3B2E] mt-0.5 break-words">
-                    Harrison’s &amp; Robbins Pathological Differential
+                    {showModernDrugsSection
+                      ? 'Harrison’s & Robbins Pathological Differential'
+                      : 'Recommended Lab Tests & Clinical Red Flags'}
                   </h4>
                 </div>
                 <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#E3EFEA] text-[#0D3B2E] border border-[#1B6650]/25 self-start sm:self-auto shrink-0">
-                  Supportive Evidence
+                  {showModernDrugsSection ? 'Modern Evidence' : 'Investigations'}
                 </span>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs min-w-0">
                 <div className="p-3.5 rounded-2xl bg-[#FAF6EE] border border-[#E4D9BE] space-y-2 min-w-0">
-                  <div className="flex flex-wrap items-center justify-between gap-1">
-                    <span className="text-[10px] font-bold text-[#0D3B2E] uppercase tracking-wider block">
-                      Essential Diagnostic Investigations:
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-bold text-[#0D3B2E] uppercase tracking-wider block">
+                        Essential Diagnostic Investigations:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowAddInvestigation((v) => !v)}
+                        title="Add custom investigation test"
+                        aria-label="Add custom investigation test"
+                        className="w-5 h-5 rounded-full bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] inline-flex items-center justify-center cursor-pointer shrink-0"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
                     <span className="text-[10px] text-[#4A645B] font-medium">Tick to include in Rx</span>
                   </div>
+
+                  {showAddInvestigation && (
+                    <div className="p-2.5 rounded-xl bg-white border border-[#1B6650]/45 space-y-2 text-xs">
+                      <input
+                        type="text"
+                        value={newInvestigation.testName}
+                        onChange={(e) => setNewInvestigation((p) => ({ ...p, testName: e.target.value }))}
+                        placeholder="Investigation / lab test name *"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#E4D9BE] text-xs text-[#102A22]"
+                      />
+                      <input
+                        type="text"
+                        value={newInvestigation.diagnosticPurpose}
+                        onChange={(e) =>
+                          setNewInvestigation((p) => ({ ...p, diagnosticPurpose: e.target.value }))
+                        }
+                        placeholder="Purpose / why ordered (optional)"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#E4D9BE] text-xs text-[#102A22]"
+                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowAddInvestigation(false)}
+                          className="px-2.5 py-1 rounded-lg border border-[#E4D9BE] text-[10.5px] font-semibold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleAddCustomInvestigation}
+                          className="px-2.5 py-1 rounded-lg bg-[#0D3B2E] text-[#FAF6EE] text-[10.5px] font-bold cursor-pointer"
+                        >
+                          Add Test
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="space-y-2">
                     {medicsResult.modernMedicineAnalysis.recommendedInvestigations.map(
@@ -3464,15 +4716,72 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                 </div>
               </div>
 
-              <div className="space-y-1.5 text-xs min-w-0">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
-                  <span className="text-[10px] font-bold text-[#0D3B2E] uppercase tracking-wider break-words">
-                    Modern Pharmacotherapy — All Medicines with Textbook References (Harrison’s / KD Tripathi / Katzung):
-                  </span>
+              {showModernDrugsSection && (
+                <>
+              <div className="space-y-2 text-xs min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[10px] font-bold text-[#0D3B2E] uppercase tracking-wider break-words">
+                      Modern Pharmacotherapy — All Medicines with Textbook References (Harrison’s / KD Tripathi / Katzung):
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddModern((v) => !v)}
+                      title="Add custom modern medicine"
+                      aria-label="Add custom modern medicine"
+                      className="w-6 h-6 rounded-full bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] inline-flex items-center justify-center cursor-pointer shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                   <span className="text-[10px] text-[#4A645B] font-medium shrink-0">
-                    {medicsResult.modernMedicineAnalysis.pharmacotherapyStandard.length} Evidence-Based Regimens • Tick to include in Rx
+                    {medicsResult.modernMedicineAnalysis.pharmacotherapyStandard.length} Regimens • Click text to edit
                   </span>
                 </div>
+
+                {showAddModern && (
+                  <div className="p-3 rounded-xl bg-white border border-[#1B6650]/45 space-y-2 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        type="text"
+                        value={newModern.genericName}
+                        onChange={(e) => setNewModern((p) => ({ ...p, genericName: e.target.value }))}
+                        placeholder="Medicine / generic name *"
+                        className="px-2.5 py-1.5 rounded-lg border border-[#E4D9BE] text-xs text-[#102A22]"
+                      />
+                      <input
+                        type="text"
+                        value={newModern.dosage}
+                        onChange={(e) => setNewModern((p) => ({ ...p, dosage: e.target.value }))}
+                        placeholder="Dose (e.g. 500mg)"
+                        className="px-2.5 py-1.5 rounded-lg border border-[#E4D9BE] text-xs text-[#102A22]"
+                      />
+                      <input
+                        type="text"
+                        value={newModern.timing}
+                        onChange={(e) => setNewModern((p) => ({ ...p, timing: e.target.value }))}
+                        placeholder="Timing (e.g. BD after food)"
+                        className="px-2.5 py-1.5 rounded-lg border border-[#E4D9BE] text-xs text-[#102A22]"
+                      />
+                    </div>
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowAddModern(false)}
+                        className="px-3 py-1 rounded-lg border border-[#E4D9BE] text-[11px] font-semibold cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleAddCustomModern}
+                        className="px-3 py-1 rounded-lg bg-[#0D3B2E] text-[#FAF6EE] text-[11px] font-bold cursor-pointer"
+                      >
+                        Add Medicine
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {medicsResult.modernMedicineAnalysis.pharmacotherapyStandard.map((pharm, idx) => {
@@ -3483,6 +4792,11 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                       ] ||
                       "Harrison's Principles of Internal Medicine 21st Ed / KD Tripathi 8th Ed";
                     const isChecked = confirmedModernMedicines[pharm.genericName] !== false;
+                    const isEditingModField = (field: 'genericName' | 'standardRegimen') =>
+                      editingModern?.idx === idx &&
+                      editingModern?.origName === pharm.genericName &&
+                      editingModern?.field === field;
+
                     return (
                       <div
                         key={idx}
@@ -3499,7 +4813,7 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div className="space-y-0.5">
+                          <div className="space-y-0.5 min-w-0 flex-1">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="text-[9px] uppercase px-1.5 py-0.5 bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 rounded font-bold">
                                 {pharm.drugClass}
@@ -3508,9 +4822,39 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                                 Ref: {pharmRef}
                               </span>
                             </div>
-                            <strong className="text-slate-900 dark:text-white text-xs block pt-0.5">
-                              {pharm.genericName}
-                            </strong>
+                            {isEditingModField('genericName') ? (
+                              <input
+                                type="text"
+                                autoFocus
+                                value={editingModern!.value}
+                                onClick={(e) => e.stopPropagation()}
+                                onChange={(e) =>
+                                  setEditingModern((p) => (p ? { ...p, value: e.target.value } : null))
+                                }
+                                onBlur={commitModernEdit}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') commitModernEdit();
+                                  if (e.key === 'Escape') setEditingModern(null);
+                                }}
+                                className="mt-0.5 w-full px-2 py-1 rounded-lg bg-white border border-blue-600 text-xs font-bold text-[#102A22] focus:outline-none"
+                              />
+                            ) : (
+                              <strong
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingModern({
+                                    idx,
+                                    origName: pharm.genericName,
+                                    field: 'genericName',
+                                    value: pharm.genericName,
+                                  });
+                                }}
+                                title="Click to edit medicine name"
+                                className="text-slate-900 dark:text-white text-xs block pt-0.5 hover:underline decoration-dashed cursor-text"
+                              >
+                                {pharm.genericName}
+                              </strong>
+                            )}
                           </div>
                           <span
                             className={`w-4 h-4 rounded-md flex items-center justify-center text-[10px] font-bold shrink-0 ${
@@ -3523,7 +4867,40 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                           </span>
                         </div>
                         <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                          <strong>Regimen:</strong> {pharm.standardRegimen}
+                          <strong>Regimen:</strong>{' '}
+                          {isEditingModField('standardRegimen') ? (
+                            <input
+                              type="text"
+                              autoFocus
+                              value={editingModern!.value}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) =>
+                                setEditingModern((p) => (p ? { ...p, value: e.target.value } : null))
+                              }
+                              onBlur={commitModernEdit}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') commitModernEdit();
+                                if (e.key === 'Escape') setEditingModern(null);
+                              }}
+                              className="px-1.5 py-0.5 rounded bg-white border border-blue-600 text-[11px] text-[#102A22] w-48 focus:outline-none"
+                            />
+                          ) : (
+                            <span
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingModern({
+                                  idx,
+                                  origName: pharm.genericName,
+                                  field: 'standardRegimen',
+                                  value: pharm.standardRegimen,
+                                });
+                              }}
+                              title="Click to edit dose / timing"
+                              className="hover:underline decoration-dashed cursor-text"
+                            >
+                              {pharm.standardRegimen}
+                            </span>
+                          )}
                         </p>
                         <p className="text-[10px] text-rose-600 dark:text-rose-400">
                           <strong>Caution:</strong> {pharm.cautionOrMonitoring}
@@ -3545,12 +4922,18 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                   </span>
                 ))}
               </div>
+                </>
+              )}
             </div>
 
-            {/* 3. DIFFERENTIAL DIAGNOSIS & CLINICAL INQUIRY */}
-            {medicsResult.differentialDiagnosis && (
-              <div className="p-4 sm:p-5 rounded-3xl border border-[#E4D9BE] bg-[#FDFBF6] transition-all shadow-xs space-y-4 min-w-0">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-[#E4D9BE] pb-3 gap-2">
+            {/* 3. DIFFERENTIAL DIAGNOSIS & CLINICAL INQUIRY (Collapsible, hidden in Allopathy-only mode) */}
+            {showAyurvedaSection && medicsResult.differentialDiagnosis && (
+              <div className="rounded-3xl border border-[#E4D9BE] bg-[#FDFBF6] transition-all shadow-xs min-w-0 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowSection3DDx((v) => !v)}
+                  className="w-full p-4 sm:p-5 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-[#FAF6EE]"
+                >
                   <div className="min-w-0">
                     <span className="text-[10px] font-bold text-[#9E7420] uppercase tracking-widest block">
                       3. Differential Diagnosis &amp; Clinical Inquiry (Vyavacchedaka Nidana)
@@ -3559,10 +4942,19 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                       Competing Conditions, Hallmark Differentiation &amp; Prashna Pariksha
                     </h4>
                   </div>
-                  <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-[#FDF4DF] border border-[#C49A3B]/40 text-[#9E7420] self-start sm:self-auto shrink-0">
-                    Doctor Clinical Decision Support
-                  </span>
-                </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="hidden sm:inline-block px-2.5 py-1 rounded-full text-[10px] font-bold bg-[#FDF4DF] border border-[#C49A3B]/40 text-[#9E7420]">
+                      Doctor Decision Support
+                    </span>
+                    {showSection3DDx ? (
+                      <ChevronUp className="w-4 h-4 text-[#0D3B2E]" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-[#0D3B2E]" />
+                    )}
+                  </div>
+                </button>
+                {showSection3DDx && (
+                  <div className="px-4 sm:px-5 pb-5 pt-2 border-t border-[#E4D9BE] space-y-4">
 
                 {medicsResult.differentialDiagnosis.confirmationProtocol && (
                   <div className="p-4 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-300 dark:border-emerald-800/60 space-y-3 text-xs">
@@ -3665,6 +5057,8 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                   </div>
                 )}
 
+                  </div>
+                )}
               </div>
             )}
           </div>

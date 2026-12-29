@@ -32,6 +32,22 @@
       "destination": "/index.html"
     },
     {
+      "source": "/health-report",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/medications",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/contact",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/admin-medicine-orders",
+      "destination": "/index.html"
+    },
+    {
       "source": "/privacy",
       "destination": "/index.html"
     },

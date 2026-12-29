@@ -2,6 +2,11 @@ import { CLINICAL_DISEASE_PRESETS } from '../data/clinicalDiseasePresets';
 import { getAcharyaProtocols, type AcharyaClinicalProtocol } from '../data/acharyaProtocols';
 import { getModernPharmacologyForDisease } from '../data/modernPharmacotherapyData';
 import { auth } from '../lib/firebase';
+import {
+  loadDiagnosticFlow,
+  pickNextCachedQuestion,
+  saveDiagnosticFlowUpdate,
+} from '../lib/diagnosticFlowCache';
 
 const getAuthHeaders = async (): Promise<Record<string, string>> => {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -42,6 +47,8 @@ export interface DiagnosticCandidate {
   reasoning: string;
 }
 
+export type DiagnosticLanguage = 'en' | 'hi';
+
 export interface DiagnosticInterviewRequest {
   patientAge?: number | string;
   patientGender?: string;
@@ -53,9 +60,11 @@ export interface DiagnosticInterviewRequest {
   duration?: string;
   notes?: string;
   pathyMode: PathyMode;
+  language?: DiagnosticLanguage;
   qaHistory: DiagnosticQAHistoryItem[];
   round: number;
   oneByOne?: boolean;
+  forceFreshAI?: boolean;
 }
 
 export interface DiagnosticInterviewResponse {
@@ -69,6 +78,7 @@ export interface DiagnosticInterviewResponse {
   primaryDiagnosisCandidate: DiagnosticCandidate;
   nextQuestions: DiagnosticQuestionItem[];
   isLiveAI: boolean;
+  source?: 'live_ai' | 'cached_flow' | 'offline';
   errorMessage?: string;
 }
 
@@ -2609,11 +2619,209 @@ function buildOfflineDiagnosticBankExpanded(text: string): {
   return buildOfflineDiagnosticBank(text);
 }
 
+function buildHindiOfflineDiagnosticBank(text: string): {
+  domain: string;
+  baseCandidate: DiagnosticCandidate;
+  questions: DiagnosticQuestionItem[];
+} {
+  const t = text.toLowerCase();
+  if (t.includes('jwara') || t.includes('fever') || t.includes('bukhar') || t.includes('dengue') || t.includes('malaria') || t.includes('typhoid')) {
+    return {
+      domain: 'ज्वर / Fever Differentiation (Hindi)',
+      baseCandidate: {
+        name: text.trim().slice(0, 60) || 'ज्वर (Fever)',
+        typeOrSubtype: 'ज्वर का सटीक प्रकार व उपप्रकार (विषम / संतत / पित्तज / डेंगू / मलेरिया / टायफॉइड) निर्धारित किया जा रहा है',
+        ayurvedicType: 'वातज / पित्तज / कफज / विषम ज्वर एवं साम-निराम भेद',
+        modernType: 'वायरल, डेंगू, मलेरिया, टायफॉइड या बैक्टीरियल बुखार भेद',
+        reasoning: 'बुखार आने का समय, ठंड/कंपकंपी, शरीर दर्द और अवधि के आधार पर सटीक प्रकार और कारण निश्चित होता है।',
+      },
+      questions: [
+        {
+          id: 'hi_jw_all_1',
+          question: 'बुखार किस पैटर्न या समय पर आता-जाता है?',
+          pathy: 'allopathy',
+          purpose: 'मलेरिया (विषम ज्वर), टायफॉइड (संतत), और वायरल/डेंगू में अंतर करता है',
+          options: [
+            'लगातार तेज बुखार (दिनभर बना रहता है)',
+            'एक दिन छोड़कर या हर तीसरे दिन तेज ठंड/कंपकंपी के साथ आता है (मलेरिया संदेह)',
+            'धीरे-धीरे हर दिन बढ़ता है (टायफॉइड / संतत ज्वर संदेह)',
+            'शाम या रात के समय हल्का बुखार और पसीना आता है (जीर्ण ज्वर / टीबी जांच)',
+          ],
+        },
+        {
+          id: 'hi_jw_ayu_1',
+          question: 'बुखार के साथ कौन से मुख्य लक्षण सबसे अधिक महसूस होते हैं?',
+          pathy: 'ayurveda',
+          purpose: 'दोष प्रधानता (वात / पित्त / कफ) और साम अवस्था की पहचान',
+          options: [
+            'तेज सिरदर्द, जोड़ों/हड्डियों में टूटन और सूखा मुंह (वातज / डेंगू संदेह)',
+            'आंखों के पीछे दर्द, जलन, प्यास और लाल दाने (पित्तज / रक्तज ज्वर)',
+            'जीभ पर सफेद परत, भूख न लगना, भारीपन व जुकाम (कफज / साम ज्वर)',
+            'पेशाब में जलन या पेट खराब होना (मूत्रकृच्छ्र / उदर संबद्ध ज्वर)',
+          ],
+        },
+        {
+          id: 'hi_jw_all_2',
+          question: 'बुखार शुरू होने से पहले कोई विशेष संपर्क, खाना-पानी या यात्रा का इतिहास है?',
+          pathy: 'allopathy',
+          purpose: 'संक्रमण के सटीक कारण (मच्छर, दूषित पानी, वायरल) का पता लगाता है',
+          options: [
+            'मच्छरों का अधिक प्रकोप / आस-पास डेंगू या मलेरिया के केस',
+            'बाहर का खाना या दूषित पानी पीने के बाद शुरू हुआ',
+            'घर या कार्यस्थल में अन्य लोगों को भी सर्दी-खांसी या बुखार है',
+            'कोई विशेष बाहरी संपर्क नहीं — अचानक शुरू हुआ',
+          ],
+        },
+        {
+          id: 'hi_jw_ayu_2',
+          question: 'वर्तमान में रोगी की भूख (अग्नि), प्यास और मल-प्रवृत्ति (कोष्ठ) कैसी है?',
+          pathy: 'ayurveda',
+          purpose: 'साम बनाम निराम ज्वर और अग्निबल का निर्धारण',
+          options: [
+            'बिल्कुल भूख नहीं, जी मिचलाना व जीभ पर मोटी परत (मंदाग्नि / साम ज्वर)',
+            'अधिक प्यास, कड़वा स्वाद व ढीले दस्त (तीक्ष्णाग्नि / पित्तज)',
+            'पेट में गैस, कब्ज व अनियमित भूख (विषमाग्नि / वातज)',
+            'सामान्य भूख व साफ मल (समाग्नि / निराम ज्वर)',
+          ],
+        },
+      ],
+    };
+  }
+
+  if (t.includes('amavata') || t.includes('sandhi') || t.includes('joint') || t.includes('arthritis') || t.includes('gout') || t.includes('pain') || t.includes('dard')) {
+    return {
+      domain: 'संधि रोग / Joint Pain Differentiation (Hindi)',
+      baseCandidate: {
+        name: text.trim().slice(0, 60) || 'संधि विकार (Joint Disorder)',
+        typeOrSubtype: 'आमवात (RA), संधिवात (OA), या वातरक्त (Gout) के बीच सटीक अंतर',
+        ayurvedicType: 'साम आमवात बनाम निराम संधिवात बनाम वातरक्त',
+        modernType: 'रूमेटॉइड आर्थराइटिस, ऑस्टियोआर्थराइटिस या गाउट',
+        reasoning: 'सुबह की जकड़न की अवधि, प्रभावित जोड़ों की संख्या और तेल मालिश से राहत/वृद्धि प्रमुख निर्धारक हैं।',
+      },
+      questions: [
+        {
+          id: 'hi_jp_all_1',
+          question: 'सुबह उठने के बाद जोड़ों में जकड़न कितनी देर तक रहती है?',
+          pathy: 'allopathy',
+          purpose: 'आमवात/RA (>1 घंटा) और संधिवात/OA (<30 मिनट) में अंतर',
+          options: [
+            '1 घंटे से अधिक समय तक (आमवात / RA संदेह)',
+            '15 से 30 मिनट से कम समय तक (संधिवात / OA संदेह)',
+            'अचानक रात को पैर के अंगूठे में तेज लाल सूजन व दर्द (वातरक्त / गाउट)',
+            'लगातार दर्द बिना किसी सुबह की जकड़न के',
+          ],
+        },
+        {
+          id: 'hi_jp_ayu_1',
+          question: 'दर्द वाले जोड़ों पर गुनगुने तेल की मालिश (अभ्यंग) या सिंकाई से क्या असर होता है?',
+          pathy: 'ayurveda',
+          purpose: 'आमवात (तेल से दर्द बढ़ना) बनाम संधिवात (तेल से आराम) की मुख्य परीक्षा',
+          options: [
+            'तेल मालिश से दर्द और सूजन बढ़ जाती है, सूखी सिंकाई से आराम (साम आमवात)',
+            'गर्म तेल मालिश व सिंकाई से तुरंत आराम मिलता है (निराम संधिवात)',
+            'ठंडी पट्टी या ठंडे पानी से जलन व दर्द कम होता है (पित्तज वातरक्त)',
+            'किसी भी सिंकाई से खास फर्क नहीं पड़ता',
+          ],
+        },
+        {
+          id: 'hi_jp_all_2',
+          question: 'कौन-कौन से जोड़ प्रभावित हैं और क्या जोड़ों में कट-कट की आवाज (Crepitus) आती है?',
+          pathy: 'allopathy',
+          purpose: 'प्रभावित जोड़ पैटर्न से रोग का सटीक उपप्रकार पहचानना',
+          options: [
+            'हाथ-पैर की छोटी उंगलियों के जोड़ दोनों तरफ बराबर (Symmetrical RA)',
+            'घुटने या कूल्हे जैसे भार वाले जोड़ों में कट-कट की आवाज (Osteoarthritis)',
+            'एक बड़ा जोड़ लाल, गर्म और छूने मात्र से असहनीय दर्द (Gout)',
+            'दर्द एक जोड़ से दूसरे जोड़ में घूमता रहता है (Migratory)',
+          ],
+        },
+        {
+          id: 'hi_jp_ayu_2',
+          question: 'जोड़ों के दर्द के साथ क्या हल्का बुखार, भारीपन या अपच रहता है?',
+          pathy: 'ayurveda',
+          purpose: 'आम दोष (Agnimandya / Ama) की पुष्टि',
+          options: [
+            'हाँ — शरीर में भारीपन, आलस्य, अपच और हल्का बुखार (साम आमवात)',
+            'केवल जोड़ों में दर्द व सूखापन, पाचन सामान्य है (निराम वात)',
+            'त्वचा में जलन, लालिमा व खट्टी डकारें (रक्त-पित्त संबद्ध)',
+            'केवल ठंड या बादल वाले मौसम में दर्द बढ़ता है',
+          ],
+        },
+      ],
+    };
+  }
+
+  return {
+    domain: 'सामान्य नैदानिक परीक्षण (Hindi)',
+    baseCandidate: {
+      name: text.trim().slice(0, 60) || 'रोग परीक्षण',
+      typeOrSubtype: 'लक्षणों और दोषानुसार सटीक रोग प्रकार (तीव्र/जीर्ण) की पहचान जारी है',
+      ayurvedicType: 'दोष प्रधानता (वात/पित्त/कफ) एवं साम-निराम भेद',
+      modernType: 'लक्षित आधुनिक नैदानिक अंतर (Differential Diagnosis)',
+      reasoning: 'रोग की शुरुआत, बढ़ने का समय, अग्नि/कोष्ठ स्थिति और सहवर्ती लक्षणों से सटीक निदान व उपप्रकार तय होता है।',
+    },
+    questions: [
+      {
+        id: 'hi_gn_all_1',
+        question: 'यह मुख्य शिकायत कैसे शुरू हुई और अब तक कैसे बढ़ी है?',
+        pathy: 'allopathy',
+        purpose: 'तीव्र (Acute) बनाम जीर्ण (Chronic) एवं कारण का निर्धारण',
+        options: [
+          'अचानक कुछ घंटों के भीतर शुरू हुई (तीव्र / Acute)',
+          'पिछले कुछ दिनों में धीरे-धीरे बढ़ी है',
+          'कई हफ्तों या महीनों से धीरे-धीरे बढ़ रही है (जीर्ण / Chronic)',
+          'बार-बार ठीक होकर फिर से हो जाती है (Episodic)',
+        ],
+      },
+      {
+        id: 'hi_gn_ayu_1',
+        question: 'दिन के किस समय या मौसम में यह तकलीफ सबसे अधिक बढ़ती है?',
+        pathy: 'ayurveda',
+        purpose: 'प्रधान दोष (वात / पित्त / कफ काल) की सटीक पहचान',
+        options: [
+          'दोपहर/सुबह तड़के (2–6 बजे) या ठंडी हवा में (वात प्रधान)',
+          'दोपहर/आधी रात (10–2 बजे) या गर्मी/धूप में (पित्त प्रधान)',
+          'सुबह/शाम (6–10 बजे) या सीलन/बादल में (कफ प्रधान)',
+          'भारी भोजन करने के तुरंत बाद (साम / अन्नवह स्रोतस)',
+        ],
+      },
+      {
+        id: 'hi_gn_ayu_2',
+        question: 'रोगी की भूख (अग्नि), पाचन और मल-प्रवृत्ति (कोष्ठ) अभी कैसी है?',
+        pathy: 'ayurveda',
+        purpose: 'साम-निराम अवस्था और अग्नि का आकलन',
+        options: [
+          'भूख कम, पेट भारी/अफारा व जीभ पर परत (मंदाग्नि / साम)',
+          'तेज भूख, सीने में जलन व पतला/बार-बार मल (तीक्ष्णाग्नि / पित्त)',
+          'अनियमित भूख, गैस व कठोर कब्ज (विषमाग्नि / वात)',
+          'सामान्य भूख व साफ दैनिक मल (समाग्नि)',
+        ],
+      },
+      {
+        id: 'hi_gn_all_2',
+        question: 'क्या इस मुख्य शिकायत के साथ कोई अन्य गंभीर लक्षण (Red Flags) भी हैं?',
+        pathy: 'allopathy',
+        purpose: 'संक्रमण, सूजन या किसी गंभीर रोग के संकेतों की जांच',
+        options: [
+          'बिना कारण बुखार, ठंड या रात में पसीना आना',
+          'वजन कम होना या भूख बिल्कुल समाप्त होना',
+          'सांस फूलना, सीने में दबाव या चक्कर आना',
+          'कोई गंभीर सहवर्ती लक्षण नहीं — केवल स्थानीय समस्या',
+        ],
+      },
+    ],
+  };
+}
+
 export const runAdaptiveDiagnosticInterview = async (
   req: DiagnosticInterviewRequest
 ): Promise<DiagnosticInterviewResponse> => {
+  const language: DiagnosticLanguage = req.language === 'hi' ? 'hi' : 'en';
   const askedSet = new Set(req.qaHistory.map((h) => h.question.trim().toLowerCase()));
-  const bank = buildOfflineDiagnosticBankExpanded(`${req.diseaseHint || ''} ${req.symptoms || ''}`);
+  const bank =
+    language === 'hi'
+      ? buildHindiOfflineDiagnosticBank(`${req.diseaseHint || ''} ${req.symptoms || ''}`)
+      : buildOfflineDiagnosticBankExpanded(`${req.diseaseHint || ''} ${req.symptoms || ''}`);
   const filteredOffline = bank.questions.filter((q) => {
     if (askedSet.has(q.question.trim().toLowerCase())) return false;
     if (req.pathyMode === 'ayurveda') return q.pathy === 'ayurveda' || q.pathy === 'both';
@@ -2625,120 +2833,257 @@ export const runAdaptiveDiagnosticInterview = async (
     if (req.pathyMode === 'allopathy') return q.pathy === 'allopathy' || q.pathy === 'both';
     return true;
   }).length;
-  const refinedCandidate = refineOfflineCandidateFromHistory(bank.baseCandidate, req.qaHistory);
+  const refinedCandidate =
+    language === 'hi'
+      ? bank.baseCandidate
+      : refineOfflineCandidateFromHistory(bank.baseCandidate, req.qaHistory);
 
   const isOneByOne = req.oneByOne ?? true;
+
+  // 1. Instant Shared Diagnostic Flow Cache / Code DB Lookup (skips AI latency for repeat diseases)
+  const cacheQueryKey = (req.diseaseHint && req.diseaseHint.trim().length >= 3)
+    ? req.diseaseHint
+    : (req.symptoms && req.symptoms.trim().length >= 3 ? req.symptoms : '');
+  if (!req.forceFreshAI && cacheQueryKey) {
+    const cachedFlow = await loadDiagnosticFlow(cacheQueryKey, req.pathyMode, language);
+    if (cachedFlow && cachedFlow.questions.length > 0) {
+      const picked = pickNextCachedQuestion(cachedFlow, req.qaHistory, req.pathyMode);
+      const unaskedCached = cachedFlow.questions.filter((q) => {
+        if (!q?.question || askedSet.has(q.question.trim().toLowerCase())) return false;
+        if (req.pathyMode === 'ayurveda') return q.pathy === 'ayurveda' || q.pathy === 'both';
+        if (req.pathyMode === 'allopathy') return q.pathy === 'allopathy' || q.pathy === 'both';
+        return true;
+      });
+      const totalCached = Math.max(cachedFlow.questions.length, req.qaHistory.length + unaskedCached.length);
+      const matchedSubtype = picked?.matchedSubtype || cachedFlow.confirmedSubtypes?.[0];
+      const cachedConf = picked
+        ? Math.min(80, 35 + Math.round((req.qaHistory.length / Math.max(1, totalCached)) * 55))
+        : 92;
+
+      if (unaskedCached.length > 0 && cachedConf < 82) {
+        const cachedBatch = isOneByOne
+          ? [picked?.question || unaskedCached[0]]
+          : unaskedCached.slice(0, 2);
+        return {
+          round: req.round,
+          pathyMode: req.pathyMode,
+          workingHypothesis:
+            picked?.branchHint?.subtypeHint ||
+            matchedSubtype?.typeOrSubtype ||
+            cachedFlow.diseaseLabel,
+          confidencePercent: cachedConf,
+          readyForDiagnosis: false,
+          exhausted: false,
+          totalEstimatedQuestions: Math.min(6, Math.max(2, totalCached)),
+          primaryDiagnosisCandidate: {
+            name: cachedFlow.diseaseLabel,
+            typeOrSubtype:
+              picked?.branchHint?.subtypeHint ||
+              matchedSubtype?.typeOrSubtype ||
+              refinedCandidate.typeOrSubtype,
+            ayurvedicType: matchedSubtype?.ayurvedicType || refinedCandidate.ayurvedicType,
+            modernType: matchedSubtype?.modernType || refinedCandidate.modernType,
+            reasoning:
+              picked?.branchHint?.reasoningHint ||
+              matchedSubtype?.reasoning ||
+              `Reusing saved follow-up decision tree for ${cachedFlow.diseaseLabel} (previously used ${cachedFlow.hitCount || 1}x).`,
+          },
+          nextQuestions: cachedBatch.length > 0 ? cachedBatch : picked ? [picked.question] : unaskedCached.slice(0, 1),
+          isLiveAI: true,
+          source: 'cached_flow',
+        };
+      }
+
+      // Stored flow finished all distinguishing questions -> confirm immediately!
+      if (!picked && req.qaHistory.length > 0) {
+        return {
+          round: req.round,
+          pathyMode: req.pathyMode,
+          workingHypothesis: matchedSubtype?.typeOrSubtype || cachedFlow.diseaseLabel,
+          confidencePercent: 92,
+          readyForDiagnosis: true,
+          exhausted: true,
+          totalEstimatedQuestions: totalCached,
+          primaryDiagnosisCandidate: {
+            name: cachedFlow.diseaseLabel,
+            typeOrSubtype: matchedSubtype?.typeOrSubtype || refinedCandidate.typeOrSubtype,
+            ayurvedicType: matchedSubtype?.ayurvedicType || refinedCandidate.ayurvedicType,
+            modernType: matchedSubtype?.modernType || refinedCandidate.modernType,
+            reasoning:
+              matchedSubtype?.reasoning ||
+              `All saved distinguishing questions for ${cachedFlow.diseaseLabel} are complete.`,
+          },
+          nextQuestions: [],
+          isLiveAI: true,
+          source: 'cached_flow',
+        };
+      }
+    }
+  }
 
   try {
     const headers = await getAuthHeaders();
     const res = await fetch('/api/gemini/diagnostic-interview', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ ...req, oneByOne: isOneByOne }),
+      body: JSON.stringify({ ...req, language, oneByOne: isOneByOne }),
     });
 
     if (res.ok) {
       const data = await res.json();
       if (data?.text) {
         const parsed = JSON.parse(data.text) as Partial<DiagnosticInterviewResponse>;
-        if (Array.isArray(parsed.nextQuestions) && parsed.nextQuestions.length > 0) {
-          const normalizedQuestions: DiagnosticQuestionItem[] = parsed.nextQuestions
-            .filter((q) => q && typeof q.question === 'string' && q.question.trim())
-            .filter((q) => !askedSet.has(q.question.trim().toLowerCase()))
-            .map((q, idx) => ({
-              id: q.id || `ai_r${req.round}_${idx + 1}`,
-              question: q.question.trim(),
-              pathy:
-                q.pathy === 'ayurveda' || q.pathy === 'allopathy' || q.pathy === 'both'
-                  ? q.pathy
-                  : req.pathyMode === 'allopathy'
-                    ? 'allopathy'
-                    : 'ayurveda',
-              purpose: q.purpose || 'Narrows differential diagnosis & exact subtype',
-              options:
-                Array.isArray(q.options) && q.options.length > 0
-                  ? q.options.map((o) => String(o).trim()).filter(Boolean)
-                  : [
-                      'Describe exact onset and pattern',
-                      'Worsens with activity / triggers',
-                      'Present at rest / continuous',
-                      'Not currently noticed',
-                    ],
-            }));
+        const rawQuestions = Array.isArray(parsed.nextQuestions) ? parsed.nextQuestions : [];
+        const normalizedQuestions: DiagnosticQuestionItem[] = rawQuestions
+          .filter((q) => q && typeof q.question === 'string' && q.question.trim())
+          .filter((q) => !askedSet.has(q.question.trim().toLowerCase()))
+          .map((q, idx) => ({
+            id: q.id || `ai_r${req.round}_${idx + 1}`,
+            question: q.question.trim(),
+            pathy:
+              q.pathy === 'ayurveda' || q.pathy === 'allopathy' || q.pathy === 'both'
+                ? q.pathy
+                : req.pathyMode === 'allopathy'
+                  ? 'allopathy'
+                  : 'ayurveda',
+            purpose: q.purpose || 'Narrows differential diagnosis & exact subtype',
+            options:
+              Array.isArray(q.options) && q.options.length > 0
+                ? q.options.map((o) => String(o).trim()).filter(Boolean)
+                : [
+                    'Describe exact onset and pattern',
+                    'Worsens with activity / triggers',
+                    'Present at rest / continuous',
+                    'Not currently noticed',
+                  ],
+          }));
 
-          if (normalizedQuestions.length > 0) {
-            return {
-              round: typeof parsed.round === 'number' ? parsed.round : req.round,
-              pathyMode: req.pathyMode,
-              workingHypothesis:
-                parsed.workingHypothesis ||
-                parsed.primaryDiagnosisCandidate?.typeOrSubtype ||
-                'Evaluating presenting complaints and subtype',
-              confidencePercent:
-                typeof parsed.confidencePercent === 'number'
-                  ? Math.max(0, Math.min(100, Math.round(parsed.confidencePercent)))
-                  : Math.min(92, 25 + req.qaHistory.length * 14),
-              readyForDiagnosis: Boolean(parsed.readyForDiagnosis) || req.round >= 6,
-              exhausted: false,
-              totalEstimatedQuestions: Math.max(6, req.qaHistory.length + 1),
-              primaryDiagnosisCandidate: {
-                name: parsed.primaryDiagnosisCandidate?.name || req.diseaseHint || 'Working Diagnosis',
-                typeOrSubtype:
-                  parsed.primaryDiagnosisCandidate?.typeOrSubtype || 'Refining exact subtype',
-                ayurvedicType: parsed.primaryDiagnosisCandidate?.ayurvedicType,
-                modernType: parsed.primaryDiagnosisCandidate?.modernType,
-                reasoning:
-                  parsed.primaryDiagnosisCandidate?.reasoning ||
-                  'Working impression updated based on symptoms and collected answers.',
-              },
-              nextQuestions: isOneByOne ? normalizedQuestions.slice(0, 1) : normalizedQuestions,
-              isLiveAI: true,
-            };
-          }
-        }
+        const conf =
+          typeof parsed.confidencePercent === 'number'
+            ? Math.max(0, Math.min(100, Math.round(parsed.confidencePercent)))
+            : Math.min(92, 28 + req.qaHistory.length * 16);
+        const confirmedByAI =
+          Boolean(parsed.readyForDiagnosis) ||
+          conf >= 82 ||
+          req.round >= 6 ||
+          normalizedQuestions.length === 0;
+        const candidate: DiagnosticCandidate = {
+          name: parsed.primaryDiagnosisCandidate?.name || req.diseaseHint || 'Working Diagnosis',
+          typeOrSubtype:
+            parsed.primaryDiagnosisCandidate?.typeOrSubtype || 'Refining exact subtype',
+          ayurvedicType: parsed.primaryDiagnosisCandidate?.ayurvedicType,
+          modernType: parsed.primaryDiagnosisCandidate?.modernType,
+          reasoning:
+            parsed.primaryDiagnosisCandidate?.reasoning ||
+            'Working impression updated based on symptoms and collected answers.',
+        };
+
+        // Persist de-identified AI questions & branches so future patients reuse them instantly
+        const nextBatch = confirmedByAI
+          ? []
+          : isOneByOne
+            ? normalizedQuestions.slice(0, 1)
+            : normalizedQuestions.slice(0, 2);
+        void saveDiagnosticFlowUpdate({
+          diseaseHint: req.diseaseHint || candidate.name,
+          diseaseLabel: candidate.name,
+          pathyMode: req.pathyMode,
+          language,
+          askedQuestions: nextBatch,
+          qaHistory: req.qaHistory,
+          confirmedCandidate: confirmedByAI ? candidate : null,
+          persistRemote: true,
+        });
+
+        return {
+          round: typeof parsed.round === 'number' ? parsed.round : req.round,
+          pathyMode: req.pathyMode,
+          workingHypothesis:
+            parsed.workingHypothesis ||
+            candidate.typeOrSubtype ||
+            'Evaluating presenting complaints and subtype',
+          confidencePercent: confirmedByAI ? Math.max(conf, 84) : conf,
+          readyForDiagnosis: confirmedByAI,
+          exhausted: confirmedByAI,
+          totalEstimatedQuestions: confirmedByAI
+            ? Math.max(1, req.qaHistory.length)
+            : Math.max(6, req.qaHistory.length + 1),
+          primaryDiagnosisCandidate: candidate,
+          nextQuestions: nextBatch,
+          isLiveAI: true,
+          source: 'live_ai',
+        };
       }
+      return {
+        round: req.round,
+        pathyMode: req.pathyMode,
+        workingHypothesis: refinedCandidate.typeOrSubtype,
+        confidencePercent: 86,
+        readyForDiagnosis: true,
+        exhausted: true,
+        totalEstimatedQuestions: Math.max(1, req.qaHistory.length),
+        primaryDiagnosisCandidate: refinedCandidate,
+        nextQuestions: [],
+        isLiveAI: false,
+        source: 'offline',
+        errorMessage: 'AI returned an empty response. Ready to confirm diagnosis.',
+      };
     }
 
     const errJson = await res.json().catch(() => null);
     const errMsg =
       errJson?.error || `Live AI diagnostic service unavailable (HTTP ${res.status}).`;
 
-    // Strictly return UNASKED next question(s); never repeat previously asked questions
-    const nextBatch = isOneByOne ? filteredOffline.slice(0, 1) : filteredOffline.slice(0, 4);
-    const exhausted = filteredOffline.length === 0;
+    // Strictly return UNASKED next question(s); stop once subtype confidence >= 82 or bank finished
+    const offlineConf =
+      filteredOffline.length === 0
+        ? 92
+        : Math.min(90, 28 + Math.round((req.qaHistory.length / Math.max(1, totalForPathy)) * 62));
+    const offlineConfirmed = filteredOffline.length === 0 || offlineConf >= 82;
+    const nextBatch = offlineConfirmed
+      ? []
+      : isOneByOne
+        ? filteredOffline.slice(0, 1)
+        : filteredOffline.slice(0, 2);
 
     return {
       round: req.round,
       pathyMode: req.pathyMode,
       workingHypothesis: refinedCandidate.typeOrSubtype,
-      confidencePercent: exhausted
-        ? 92
-        : Math.min(90, 28 + Math.round((req.qaHistory.length / Math.max(1, totalForPathy)) * 62)),
-      readyForDiagnosis: exhausted || req.qaHistory.length >= Math.max(2, totalForPathy - 1),
-      exhausted,
+      confidencePercent: offlineConfirmed ? Math.max(offlineConf, 84) : offlineConf,
+      readyForDiagnosis: offlineConfirmed,
+      exhausted: offlineConfirmed,
       totalEstimatedQuestions: Math.max(1, totalForPathy),
       primaryDiagnosisCandidate: refinedCandidate,
       nextQuestions: nextBatch,
       isLiveAI: false,
+      source: 'offline',
       errorMessage: `${errMsg} Using offline step-by-step subtype questions.`,
     };
   } catch (err) {
-    const nextBatch = isOneByOne ? filteredOffline.slice(0, 1) : filteredOffline.slice(0, 4);
-    const exhausted = filteredOffline.length === 0;
+    const offlineConf =
+      filteredOffline.length === 0
+        ? 92
+        : Math.min(90, 28 + Math.round((req.qaHistory.length / Math.max(1, totalForPathy)) * 62));
+    const offlineConfirmed = filteredOffline.length === 0 || offlineConf >= 82;
+    const nextBatch = offlineConfirmed
+      ? []
+      : isOneByOne
+        ? filteredOffline.slice(0, 1)
+        : filteredOffline.slice(0, 2);
     const errText = err instanceof Error ? err.message : 'Network error';
     return {
       round: req.round,
       pathyMode: req.pathyMode,
       workingHypothesis: refinedCandidate.typeOrSubtype,
-      confidencePercent: exhausted
-        ? 92
-        : Math.min(90, 28 + Math.round((req.qaHistory.length / Math.max(1, totalForPathy)) * 62)),
-      readyForDiagnosis: exhausted || req.qaHistory.length >= Math.max(2, totalForPathy - 1),
-      exhausted,
+      confidencePercent: offlineConfirmed ? Math.max(offlineConf, 84) : offlineConf,
+      readyForDiagnosis: offlineConfirmed,
+      exhausted: offlineConfirmed,
       totalEstimatedQuestions: Math.max(1, totalForPathy),
       primaryDiagnosisCandidate: refinedCandidate,
       nextQuestions: nextBatch,
       isLiveAI: false,
+      source: 'offline',
       errorMessage: `Live AI unreachable (${errText}). Using offline step-by-step subtype questions.`,
     };
   }

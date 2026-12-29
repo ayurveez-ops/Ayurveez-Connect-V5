@@ -25,6 +25,8 @@ import {
   Package,
   Phone,
   Mail,
+  Sparkles,
+  ExternalLink,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -45,7 +47,9 @@ import {
 } from '../lib/firestoreService';
 import {
   buildAppointmentReminderWhatsAppUrl,
+  buildFollowUpReminderWhatsAppUrl,
   buildPatientFollowUpWhatsAppUrl,
+  buildReportCheckedFollowUpWhatsAppUrl,
   computeFollowUpDateIso,
   daysUntilDate,
   formatConsultationModeLabel,
@@ -56,6 +60,7 @@ import {
   getTeamMemberDueStatus,
   getTodayIso,
   isAppointmentConfirmed,
+  isSafeHttpsUrl,
   loadTeamPayrollMetaMap,
   mergeTeamMemberWithPayrollMeta,
   stripSampleDraftLabel,
@@ -77,8 +82,10 @@ interface DoctorDashboardViewProps {
 interface TreatedPatientRow {
   key: string;
   appointmentId?: string;
+  appointment?: Appointment;
   patientName: string;
   patientPhone: string;
+  patientEmail?: string;
   patientAge?: number;
   patientGender?: string;
   bookingId?: string;
@@ -86,6 +93,7 @@ interface TreatedPatientRow {
   diagnosis: string;
   complaint: string;
   rx?: Prescription;
+  reportUrls?: string[];
   followUpDays?: number;
   followUpDuration?: string;
   followUpDueIso?: string;
@@ -111,7 +119,15 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
   const [printRx, setPrintRx] = useState<Prescription | null>(null);
   const [patientSearch, setPatientSearch] = useState('');
   const [patientFilter, setPatientFilter] = useState<
-    'all' | 'overdue' | 'due_today' | 'due_7d' | 'no_timer' | 'rx_approved' | 'rx_saved' | 'consulted'
+    | 'all'
+    | 'overdue'
+    | 'due_today'
+    | 'due_7d'
+    | 'no_timer'
+    | 'rx_approved'
+    | 'rx_saved'
+    | 'consulted'
+    | 'reports_uploaded'
   >('all');
   const [patientSort, setPatientSort] = useState<
     'latest' | 'oldest' | 'due_soonest' | 'name_asc' | 'name_desc'
@@ -124,6 +140,7 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
   const [patientReportOpen, setPatientReportOpen] = useState(false);
   const [inventoryReportOpen, setInventoryReportOpen] = useState(false);
   const [selectedQueueApt, setSelectedQueueApt] = useState<Appointment | null>(null);
+  const [reportModalRow, setReportModalRow] = useState<TreatedPatientRow | null>(null);
   const [queueViewMode, setQueueViewMode] = useState<'list' | 'grid'>(() => {
     try {
       return window.localStorage.getItem('avz_doc_queue_view') === 'grid' ? 'grid' : 'list';
@@ -209,8 +226,10 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
       rows.push({
         key: `rx_${rx.prescriptionId}`,
         appointmentId: rx.appointmentId,
+        appointment: apt,
         patientName: rx.patientName,
         patientPhone: apt?.whatsappNumber || apt?.patientMobile || '',
+        patientEmail: apt?.patientEmail || '',
         patientAge: rx.patientAge ?? apt?.patientAge,
         patientGender: rx.patientGender || apt?.patientGender,
         bookingId: apt?.bookingId,
@@ -218,6 +237,7 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
         diagnosis: rx.diagnosis || '',
         complaint: apt?.symptoms || '',
         rx,
+        reportUrls: (apt?.investigationReportUrls || []).filter((u) => isSafeHttpsUrl(u)),
         followUpDays: rx.followUpDays,
         followUpDuration: rx.followUpDuration,
         followUpDueIso: followUpDueIso || undefined,
@@ -226,18 +246,25 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
 
     appointments.forEach((apt) => {
       if (seenAptIds.has(apt.appointmentId)) return;
-      if (apt.status === 'done' || apt.status === 'in_consultation') {
+      if (
+        apt.status === 'done' ||
+        apt.status === 'in_consultation' ||
+        (apt.investigationReportUrls && apt.investigationReportUrls.length > 0)
+      ) {
         rows.push({
           key: `apt_${apt.appointmentId}`,
           appointmentId: apt.appointmentId,
+          appointment: apt,
           patientName: apt.patientName,
           patientPhone: apt.whatsappNumber || apt.patientMobile || '',
+          patientEmail: apt.patientEmail || '',
           patientAge: apt.patientAge,
           patientGender: apt.patientGender,
           bookingId: apt.bookingId,
           visitDate: apt.date,
           diagnosis: '',
           complaint: apt.symptoms || '',
+          reportUrls: (apt.investigationReportUrls || []).filter((u) => isSafeHttpsUrl(u)),
         });
       }
     });
@@ -278,6 +305,8 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
           return p.rx?.status === 'draft';
         case 'consulted':
           return !p.rx;
+        case 'reports_uploaded':
+          return Boolean(p.reportUrls && p.reportUrls.length > 0);
         default:
           return true;
       }
@@ -484,7 +513,9 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
     try {
       await deleteDemoAppointmentForDoctor(aptId);
       setAppointments((prev) => prev.filter((a) => a.appointmentId !== aptId));
+      setPrescriptions((prev) => prev.filter((r) => r.appointmentId !== aptId));
       setSelectedQueueApt((prev) => (prev?.appointmentId === aptId ? null : prev));
+      setReportModalRow((prev) => (prev?.appointmentId === aptId ? null : prev));
       setSavedMsg('Demo patient removed.');
       setTimeout(() => setSavedMsg(null), 2500);
     } catch {
@@ -572,7 +603,9 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
   }, [inventoryItems, inventorySlips, today]);
 
   const queueToShow =
-    tab === 'queue' ? todayApts : appointments.filter((a) => a.status !== 'cancelled');
+    tab === 'queue'
+      ? todayApts.filter((a) => a.status !== 'done' && a.status !== 'cancelled')
+      : appointments.filter((a) => a.status !== 'cancelled');
 
   const activeSelectedApt = selectedQueueApt
     ? appointments.find((a) => a.appointmentId === selectedQueueApt.appointmentId) || selectedQueueApt
@@ -613,6 +646,35 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
         <div className="space-y-5">
           {tab === 'dashboard' && (
             <div className="space-y-3.5">
+              {(() => {
+                const uploadedReportCount = treatedPatients.filter(
+                  (r) => r.reportUrls && r.reportUrls.length > 0
+                ).length;
+                if (uploadedReportCount === 0) return null;
+                return (
+                  <div className="p-3.5 rounded-2xl bg-[#FDF4DF] border border-[#C49A3B]/60 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-8 h-8 rounded-xl bg-[#0D3B2E] text-[#D8B45F] flex items-center justify-center shrink-0 font-bold text-xs tabular-nums">
+                        {uploadedReportCount}
+                      </span>
+                      <div className="text-xs sm:text-sm text-[#0D3B2E] font-semibold leading-snug">
+                        {uploadedReportCount} patient{uploadedReportCount > 1 ? 's have' : ' has'}{' '}
+                        uploaded investigation report(s) for your review.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPatientFilter('reports_uploaded');
+                        navigate({ view: 'doctor_prescriptions' });
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-bold cursor-pointer shrink-0"
+                    >
+                      Review Reports
+                    </button>
+                  </div>
+                );
+              })()}
               {/* Collapsible Patient Data Section (horizontal bar + bottom dropdown arrow) */}
               <div className="rounded-2xl bg-[#0D3B2E] text-[#FAF6EE] border border-[#0D3B2E] overflow-hidden shadow-xs">
                 <div className="p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
@@ -884,6 +946,14 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
                   <span>Grid</span>
                 </button>
               </div>
+              <button
+                type="button"
+                onClick={() => navigate({ view: 'doctor_prescription_ai' })}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] border border-[#C49A3B]/60 text-xs font-bold cursor-pointer shrink-0 transition-colors shadow-xs"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#D8B45F]" />
+                <span>Prescription AI</span>
+              </button>
               {canUseDemoPatient && (
                 <button
                   type="button"
@@ -926,11 +996,19 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
               {queueToShow.map((apt) => {
                 const confirmed = isAppointmentConfirmed(apt);
                 const statusBadge = getDoctorFacingStatusLabel(apt);
+                const isDemo = apt.appointmentId.startsWith('demo_');
                 return (
-                  <button
+                  <div
                     key={apt.appointmentId}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => setSelectedQueueApt(apt)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedQueueApt(apt);
+                      }
+                    }}
                     className={`w-full text-left rounded-2xl border transition-all cursor-pointer hover:border-[#0D3B2E] hover:shadow-sm ${
                       confirmed
                         ? 'bg-[#FDFBF6] border-[#E4D9BE]'
@@ -958,6 +1036,11 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
                         <span className="px-1.5 py-0.5 rounded-md border text-[9.5px] font-bold uppercase bg-white text-[#0D3B2E] border-[#E4D9BE] shrink-0">
                           {apt.visitType === 'follow_up' ? 'Follow-up' : 'New'}
                         </span>
+                        {isDemo && (
+                          <span className="px-1.5 py-0.5 rounded-md border text-[9px] font-bold uppercase bg-amber-50 text-amber-800 border-amber-300 shrink-0">
+                            Demo
+                          </span>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-[#355248] tabular-nums">
                         <span className="font-semibold text-[#1B6650]">
@@ -977,7 +1060,7 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       {confirmed ? (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#0D3B2E] text-[#FAF6EE] text-[11px] font-semibold">
                           <Stethoscope className="w-3 h-3 text-[#D8B45F]" />
@@ -989,8 +1072,23 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
                           <span>Pending</span>
                         </span>
                       )}
+                      {isDemo && (
+                        <button
+                          type="button"
+                          disabled={savingId === apt.appointmentId}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteDemoPatient(apt.appointmentId);
+                          }}
+                          aria-label={`Delete demo appointment ${apt.patientName}`}
+                          title="Delete demo appointment"
+                          className="inline-flex items-center justify-center w-8 h-8 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer disabled:opacity-50 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -1099,6 +1197,28 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
                 </div>
               )}
 
+              {isSafeHttpsUrl(activeSelectedApt.driveRecordsUrl) && (
+                <div className="p-3.5 rounded-xl bg-[#EEF5F1] border border-[#1B6650]/30 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="text-[10px] uppercase font-bold text-[#1B6650] block">
+                      Previous Prescriptions / Reports (Google Drive)
+                    </span>
+                    <p className="text-[11px] text-[#355248] truncate">
+                      {activeSelectedApt.driveRecordsUrl}
+                    </p>
+                  </div>
+                  <a
+                    href={activeSelectedApt.driveRecordsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-[11px] font-semibold shrink-0"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Open Link</span>
+                  </a>
+                </div>
+              )}
+
               {isAppointmentConfirmed(activeSelectedApt) ? (
                 <div className="space-y-3 pt-2 border-t border-[#E4D9BE]">
                   <div className="flex flex-col sm:flex-row sm:items-center gap-2">
@@ -1124,6 +1244,47 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
                   </div>
 
                   {(() => {
+                    const docPhone =
+                      doctorWhatsApp ||
+                      doctorProfile.clinics?.[0]?.phone ||
+                      profile?.mobile ||
+                      '';
+                    if (activeSelectedApt.status === 'done') {
+                      const matchingRx = prescriptions.find(
+                        (p) => p.appointmentId === activeSelectedApt.appointmentId
+                      );
+                      const followUpDate = matchingRx
+                        ? computeFollowUpDateIso(matchingRx.date, matchingRx.followUpDays) || ''
+                        : '';
+                      const followUpReminderUrl = buildFollowUpReminderWhatsAppUrl({
+                        appointment: activeSelectedApt,
+                        doctorName: doctorProfile.name,
+                        doctorPhone: docPhone,
+                        followUpDate,
+                      });
+                      return (
+                        <div className="space-y-2.5">
+                          <div className="p-3 rounded-xl bg-[#EEF5F1] border border-[#1B6650]/30 text-xs text-[#0D3B2E] space-y-1">
+                            <div className="font-bold">Consultation Completed</div>
+                            <p className="text-[11px] text-[#355248]">
+                              {followUpDate
+                                ? `Scheduled follow-up date: ${formatDisplayDate(followUpDate)}.`
+                                : 'Send a gentle follow-up reminder so the patient continues recovery on time.'}
+                            </p>
+                          </div>
+                          <a
+                            href={followUpReminderUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#1B6650] hover:bg-[#0D3B2E] text-white text-xs font-bold transition-colors"
+                          >
+                            <MessageCircle className="w-4 h-4" />
+                            <span>Send Follow-up Reminder</span>
+                          </a>
+                        </div>
+                      );
+                    }
+
                     const savedLink = (activeSelectedApt.consultationLink || '').trim();
                     const draftLink =
                       linkInputs[activeSelectedApt.appointmentId] !== undefined
@@ -1131,11 +1292,6 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
                         : savedLink;
                     const isDirty = draftLink.trim() !== savedLink;
                     const showSaveButton = isDirty && (draftLink.trim().length > 0 || savedLink.length > 0);
-                    const docPhone =
-                      doctorWhatsApp ||
-                      doctorProfile.clinics?.[0]?.phone ||
-                      profile?.mobile ||
-                      '';
                     const reminderUrl = buildAppointmentReminderWhatsAppUrl({
                       appointment: activeSelectedApt,
                       doctorName: doctorProfile.name,
@@ -1281,11 +1437,15 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
                         | 'rx_approved'
                         | 'rx_saved'
                         | 'consulted'
+                        | 'reports_uploaded'
                     )
                   }
                   className="w-full sm:w-auto pl-8 pr-7 py-3 rounded-xl bg-white border border-[#E4D9BE] text-xs font-semibold text-[#0D3B2E] cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#C49A3B]/50"
                 >
                   <option value="all">Filter: All ({treatedPatients.length})</option>
+                  <option value="reports_uploaded">
+                    Reports Uploaded ({treatedPatients.filter((r) => (r.reportUrls?.length || 0) > 0).length})
+                  </option>
                   <option value="overdue">Overdue Revisit</option>
                   <option value="due_today">Due Today</option>
                   <option value="due_7d">Due in 7 Days</option>
@@ -1458,6 +1618,16 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {row.reportUrls && row.reportUrls.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setReportModalRow(row)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#FDF4DF] hover:bg-[#F5E4BC] border border-[#C49A3B]/60 text-[#0D3B2E] text-xs font-bold cursor-pointer"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5 text-[#9E7420]" />
+                            <span>View Reports ({row.reportUrls.length})</span>
+                          </button>
+                        )}
                         {row.rx && (
                           <button
                             type="button"
@@ -1483,6 +1653,20 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
                             No patient WhatsApp saved
                           </span>
                         )}
+                        {row.appointmentId &&
+                          (row.appointmentId.startsWith('demo_') ||
+                            isLocalDemoAppointment(row.appointmentId)) && (
+                            <button
+                              type="button"
+                              disabled={savingId === row.appointmentId}
+                              onClick={() => void handleDeleteDemoPatient(row.appointmentId!)}
+                              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                              title="Delete demo patient"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Delete Demo</span>
+                            </button>
+                          )}
                       </div>
                     </div>
 
@@ -1547,6 +1731,102 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
 
       {printRx && (
         <PrescriptionPrintModal prescription={printRx} onClose={() => setPrintRx(null)} />
+      )}
+
+      {reportModalRow && (
+        <div
+          className="fixed inset-0 z-50 bg-[#072019]/65 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setReportModalRow(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl bg-[#FAF6EE] border border-[#E4D9BE] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 bg-[#0D3B2E] text-[#FAF6EE] flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#D8B45F] block">
+                  Uploaded Investigation Reports
+                </span>
+                <h3 className="text-base font-semibold truncate">{reportModalRow.patientName}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReportModalRow(null)}
+                className="w-8 h-8 rounded-lg bg-[#FAF6EE]/10 hover:bg-[#FAF6EE]/20 flex items-center justify-center cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <p className="text-xs text-[#4A645B]">
+                Booking ID:{' '}
+                <strong className="font-mono text-[#0D3B2E]">
+                  {reportModalRow.bookingId || reportModalRow.appointmentId || '—'}
+                </strong>{' '}
+                · Visit: {formatDisplayDate(reportModalRow.visitDate)}
+              </p>
+
+              <div className="space-y-2">
+                {(reportModalRow.reportUrls || []).map((url, idx) => (
+                  <a
+                    key={url}
+                    href={url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-white border border-[#E4D9BE] hover:border-[#0D3B2E] transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <span className="text-xs font-bold text-[#0D3B2E] block">
+                        Investigation Report #{idx + 1}
+                      </span>
+                      <span className="text-[11px] text-[#4A645B] truncate block">{url}</span>
+                    </div>
+                    <ExternalLink className="w-4 h-4 text-[#1B6650] shrink-0" />
+                  </a>
+                ))}
+              </div>
+
+              <div className="pt-3 border-t border-[#E4D9BE] space-y-2">
+                <p className="text-[11px] font-semibold text-[#5A736A]">
+                  Notify patient that you checked the report &amp; invite for follow-up:
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {reportModalRow.appointment && (
+                    <a
+                      href={buildReportCheckedFollowUpWhatsAppUrl({
+                        appointment: reportModalRow.appointment,
+                        doctorName: doctorProfile.name,
+                        doctorSlug: doctorProfile.slug,
+                      })}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#1B6650] hover:bg-[#0D3B2E] text-white text-xs font-bold"
+                    >
+                      <MessageCircle className="w-4 h-4 text-[#D8B45F]" />
+                      <span>Send WhatsApp</span>
+                    </a>
+                  )}
+                  {reportModalRow.patientEmail && (
+                    <a
+                      href={`mailto:${encodeURIComponent(reportModalRow.patientEmail)}?subject=${encodeURIComponent(
+                        `Report Checked — Please Book Follow-up with ${doctorProfile.name}`
+                      )}&body=${encodeURIComponent(
+                        `Namaste ${reportModalRow.patientName} ji,\n\nWe have checked your uploaded investigation report(s) for booking ${
+                          reportModalRow.bookingId || reportModalRow.appointmentId || ''
+                        }. Please book a follow-up consultation with ${doctorProfile.name} so we can review the findings and guide your next step.\n\nWarm regards,\n${doctorProfile.name}\nAyurveez Connect`
+                      )}`}
+                      className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-bold"
+                    >
+                      <Mail className="w-4 h-4 text-[#D8B45F]" />
+                      <span>Send Email</span>
+                    </a>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

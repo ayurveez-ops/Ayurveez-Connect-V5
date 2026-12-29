@@ -65,7 +65,11 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     function isValidUser(data, uid) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'role', 'mobile', 'age', 'gender', 'preferredLanguage', 'blocked', 'blockedReason', 'welcomeEmailSent', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'photoURL', 'role', 'mobile', 'age', 'gender',
+          'address', 'bloodGroup', 'allergies', 'chronicConditions', 'heightCm', 'weightKg', 'emergencyContact',
+          'preferredLanguage', 'blocked', 'blockedReason', 'welcomeEmailSent', 'createdAt', 'updatedAt'
+        ]) &&
         data.uid is string && data.uid == uid &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
@@ -74,6 +78,13 @@ service cloud.firestore {
         isOptString(data, 'mobile', 25) &&
         (!('age' in data) || (data.age is number && data.age >= 0 && data.age <= 120)) &&
         (!('gender' in data) || data.gender in ['', 'Female', 'Male', 'Other']) &&
+        isOptString(data, 'address', 400) &&
+        isOptString(data, 'bloodGroup', 16) &&
+        isOptString(data, 'allergies', 400) &&
+        isOptString(data, 'chronicConditions', 500) &&
+        (!('heightCm' in data) || (data.heightCm is number && data.heightCm >= 0 && data.heightCm <= 300)) &&
+        (!('weightKg' in data) || (data.weightKg is number && data.weightKg >= 0 && data.weightKg <= 400)) &&
+        isOptString(data, 'emergencyContact', 120) &&
         (!('preferredLanguage' in data) || (data.preferredLanguage is string && data.preferredLanguage.size() <= 60)) &&
         (!('blocked' in data) || data.blocked is bool) &&
         isOptString(data, 'blockedReason', 400) &&
@@ -114,7 +125,7 @@ service cloud.firestore {
           'specialization', 'bio', 'consultationFee', 'videoConsultationFee', 'phoneConsultationFee', 'clinics',
           'runsPanchkarmaClinic', 'panchkarmaClinicSameAsMain', 'panchkarmaClinic',
           'availableDays', 'timeSlots', 'scheduleByMode', 'preferredLanguage', 'languages',
-          'approvalStatus', 'rejectionReason', 'blocked', 'blockedReason', 'createdAt', 'updatedAt'
+          'approvalStatus', 'medicineFulfillmentMode', 'publicWhatsappNumber', 'rejectionReason', 'blocked', 'blockedReason', 'createdAt', 'updatedAt'
         ]) &&
         data.doctorId is string && data.doctorId == doctorId &&
         isValidSlug(data.slug) &&
@@ -142,6 +153,8 @@ service cloud.firestore {
         isOptString(data, 'preferredLanguage', 60) &&
         (!('languages' in data) || (data.languages is list && data.languages.size() <= 6 && (data.languages.size() == 0 || data.languages[0] is string))) &&
         data.approvalStatus in ['pending', 'approved', 'rejected', 'locked'] &&
+        (!('medicineFulfillmentMode' in data) || data.medicineFulfillmentMode in ['ayurveez', 'self']) &&
+        isOptString(data, 'publicWhatsappNumber', 25) &&
         isOptString(data, 'rejectionReason', 400) &&
         (!('blocked' in data) || data.blocked is bool) &&
         isOptString(data, 'blockedReason', 400) &&
@@ -156,7 +169,8 @@ service cloud.firestore {
           'consultationFee', 'videoConsultationFee', 'phoneConsultationFee', 'clinics',
           'runsPanchkarmaClinic', 'panchkarmaClinicSameAsMain', 'panchkarmaClinic',
           'availableDays', 'timeSlots',
-          'scheduleByMode', 'preferredLanguage', 'languages', 'updatedAt'
+          'scheduleByMode', 'preferredLanguage', 'languages',
+          'medicineFulfillmentMode', 'publicWhatsappNumber', 'updatedAt'
         ]) &&
         (!changed.hasAny(['photoURL']) || isOptString(inData, 'photoURL', 200000)) &&
         (!changed.hasAny(['specialization']) || isOptString(inData, 'specialization', 160)) &&
@@ -172,7 +186,9 @@ service cloud.firestore {
         (!changed.hasAny(['timeSlots']) || (inData.timeSlots is list && inData.timeSlots.size() <= 24 && (inData.timeSlots.size() == 0 || inData.timeSlots[0] is string))) &&
         (!changed.hasAny(['scheduleByMode']) || isValidScheduleByMode(inData.scheduleByMode)) &&
         (!changed.hasAny(['preferredLanguage']) || isOptString(inData, 'preferredLanguage', 60)) &&
-        (!changed.hasAny(['languages']) || (inData.languages is list && inData.languages.size() <= 6 && (inData.languages.size() == 0 || inData.languages[0] is string)));
+        (!changed.hasAny(['languages']) || (inData.languages is list && inData.languages.size() <= 6 && (inData.languages.size() == 0 || inData.languages[0] is string))) &&
+        (!changed.hasAny(['medicineFulfillmentMode']) || (!('medicineFulfillmentMode' in inData) || inData.medicineFulfillmentMode in ['ayurveez', 'self'])) &&
+        (!changed.hasAny(['publicWhatsappNumber']) || isOptString(inData, 'publicWhatsappNumber', 25));
     }
 
     function isValidDoctorPrivate(data, doctorId) {
@@ -442,7 +458,10 @@ service cloud.firestore {
           'patientId', 'patientName', 'patientEmail', 'patientMobile', 'whatsappNumber', 'messageConsent',
           'patientAge', 'patientHeightCm', 'patientWeightKg', 'patientBmi', 'patientGender',
           'visitType', 'symptomDuration',
-          'symptoms', 'medicalHistory', 'consentGiven', 'date', 'slot', 'status', 'consultationLink',
+          'symptoms', 'medicalHistory', 'driveRecordsUrl',
+          'prescribedInvestigations', 'investigationReportUrls', 'investigationReportsUploadedAt',
+          'isFreeFollowUp', 'followUpOfAppointmentId', 'rescheduledFrom',
+          'consentGiven', 'date', 'slot', 'status', 'consultationLink',
           'paymentStatus', 'consultationFee', 'platformFeePct', 'platformFee', 'roundUpDiff',
           'discountPaise', 'discountAmount',
           'uniquePaise', 'matchingAmount', 'totalPayable', 'amountPaise',
@@ -478,6 +497,13 @@ service cloud.firestore {
         isOptString(data, 'symptomDuration', 120) &&
         data.symptoms is string && data.symptoms.size() >= 2 && data.symptoms.size() <= 1000 &&
         isOptString(data, 'medicalHistory', 1000) &&
+        (!('driveRecordsUrl' in data) || (data.driveRecordsUrl is string && data.driveRecordsUrl.size() <= 500 && (data.driveRecordsUrl == '' || data.driveRecordsUrl.matches('^https://.*')))) &&
+        (!('prescribedInvestigations' in data) || (data.prescribedInvestigations is list && data.prescribedInvestigations.size() <= 20 && (data.prescribedInvestigations.size() == 0 || data.prescribedInvestigations[0] is string))) &&
+        (!('investigationReportUrls' in data) || (data.investigationReportUrls is list && data.investigationReportUrls.size() <= 3 && (data.investigationReportUrls.size() == 0 || (data.investigationReportUrls[0] is string && data.investigationReportUrls[0].matches('^https://.*'))))) &&
+        (!('investigationReportsUploadedAt' in data) || data.investigationReportsUploadedAt is timestamp) &&
+        (!('isFreeFollowUp' in data) || data.isFreeFollowUp is bool) &&
+        (!('followUpOfAppointmentId' in data) || (data.followUpOfAppointmentId is string && data.followUpOfAppointmentId.size() <= 128)) &&
+        isOptString(data, 'rescheduledFrom', 60) &&
         data.consentGiven == true &&
         isValidDate(data.date) &&
         data.slot is string && data.slot.size() >= 1 && data.slot.size() <= 30 &&
@@ -512,7 +538,13 @@ service cloud.firestore {
 
     function isValidPrescription(data, prescriptionId) {
       return data.keys().hasAll(['prescriptionId', 'appointmentId', 'doctorId', 'doctorName', 'doctorDegree', 'doctorRegNumber', 'patientId', 'patientName', 'patientAge', 'patientGender', 'date', 'diagnosis', 'medicines', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['prescriptionId', 'appointmentId', 'doctorId', 'doctorName', 'doctorDegree', 'doctorRegNumber', 'doctorStateCouncil', 'clinicName', 'clinicAddress', 'clinicPhone', 'patientId', 'patientName', 'patientAge', 'patientGender', 'date', 'notes', 'diagnosis', 'medicines', 'dietAdvice', 'lifestyleAdvice', 'aiDraftUsed', 'prakriti', 'agni', 'kostha', 'selectedAcharya', 'medicosData', 'followUpDays', 'followUpDuration', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'prescriptionId', 'appointmentId', 'doctorId', 'doctorName', 'doctorDegree', 'doctorRegNumber', 'doctorStateCouncil',
+          'clinicName', 'clinicAddress', 'clinicPhone', 'patientId', 'patientName', 'patientAge', 'patientGender', 'date',
+          'notes', 'chiefComplaint', 'diagnosis', 'medicines', 'prescribedInvestigations', 'dietAdvice', 'lifestyleAdvice',
+          'aiDraftUsed', 'prakriti', 'agni', 'kostha', 'selectedAcharya', 'medicosData', 'followUpDays', 'followUpDuration',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
         data.prescriptionId == prescriptionId &&
         isValidId(data.appointmentId) &&
         isValidId(data.doctorId) &&
@@ -529,9 +561,11 @@ service cloud.firestore {
         data.patientGender in ['Female', 'Male', 'Other'] &&
         isValidDate(data.date) &&
         isOptString(data, 'notes', 2500) &&
+        isOptString(data, 'chiefComplaint', 1000) &&
         data.diagnosis is string && data.diagnosis.size() >= 1 && data.diagnosis.size() <= 400 &&
         data.medicines is list && data.medicines.size() <= 20 &&
         (data.medicines.size() == 0 || data.medicines[0] is map) &&
+        (!('prescribedInvestigations' in data) || (data.prescribedInvestigations is list && data.prescribedInvestigations.size() <= 20 && (data.prescribedInvestigations.size() == 0 || data.prescribedInvestigations[0] is string))) &&
         isOptString(data, 'dietAdvice', 1500) &&
         isOptString(data, 'lifestyleAdvice', 1500) &&
         (!('aiDraftUsed' in data) || data.aiDraftUsed is bool) &&
@@ -857,7 +891,11 @@ service cloud.firestore {
             isNotBlocked(uid) &&
             incoming().role == existing().role &&
             incoming().get('blocked', false) == existing().get('blocked', false) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'mobile', 'age', 'gender', 'preferredLanguage', 'welcomeEmailSent', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoURL', 'mobile', 'age', 'gender',
+              'address', 'bloodGroup', 'allergies', 'chronicConditions', 'heightCm', 'weightKg', 'emergencyContact',
+              'preferredLanguage', 'welcomeEmailSent', 'updatedAt'
+            ])
           )
         );
 
@@ -1304,6 +1342,23 @@ service cloud.firestore {
             incoming().platformFee == 0 &&
             incoming().amountPaise == 0 &&
             incoming().payoutAmount == 0
+          ) ||
+          (
+            incoming().get('isFreeFollowUp', false) == true &&
+            incoming().followUpOfAppointmentId is string &&
+            exists(/databases/$(database)/documents/appointments/$(incoming().followUpOfAppointmentId)) &&
+            get(/databases/$(database)/documents/appointments/$(incoming().followUpOfAppointmentId)).data.patientId == request.auth.uid &&
+            get(/databases/$(database)/documents/appointments/$(incoming().followUpOfAppointmentId)).data.doctorId == incoming().doctorId &&
+            get(/databases/$(database)/documents/appointments/$(incoming().followUpOfAppointmentId)).data.status == 'done' &&
+            get(/databases/$(database)/documents/appointments/$(incoming().followUpOfAppointmentId)).data.consultationMode == incoming().consultationMode &&
+            existsAfter(/databases/$(database)/documents/slot_locks/$(incoming().lockId)) &&
+            incoming().status == 'confirmed' &&
+            incoming().paymentStatus == 'verified' &&
+            incoming().consultationFee == 0 &&
+            incoming().totalPayable == 0 &&
+            incoming().platformFee == 0 &&
+            incoming().amountPaise == 0 &&
+            incoming().payoutAmount == 0
           )
         );
 
@@ -1324,26 +1379,47 @@ service cloud.firestore {
           (
             isValidAppointment(incoming(), appointmentId) &&
             incoming().appointmentId == existing().appointmentId &&
-            incoming().lockId == existing().lockId &&
             incoming().doctorId == existing().doctorId &&
             incoming().patientId == existing().patientId &&
             incoming().createdAt == existing().createdAt &&
             (
-              isAdmin() ||
               (
-                existing().doctorId == request.auth.uid &&
-                isApprovedDoctor(request.auth.uid) &&
-                existing().get('paymentStatus', 'verified') == 'verified' &&
-                existing().status in ['confirmed', 'booked', 'waiting', 'in_consultation'] &&
-                incoming().status in ['confirmed', 'booked', 'waiting', 'in_consultation', 'done'] &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'consultationLink', 'updatedAt'])
+                incoming().lockId == existing().lockId &&
+                (
+                  isAdmin() ||
+                  (
+                    existing().doctorId == request.auth.uid &&
+                    isApprovedDoctor(request.auth.uid) &&
+                    existing().get('paymentStatus', 'verified') == 'verified' &&
+                    existing().status in ['confirmed', 'booked', 'waiting', 'in_consultation'] &&
+                    incoming().status in ['confirmed', 'booked', 'waiting', 'in_consultation', 'done'] &&
+                    incoming().diff(existing()).affectedKeys().hasOnly(['status', 'consultationLink', 'updatedAt'])
+                  ) ||
+                  (
+                    existing().patientId == request.auth.uid &&
+                    isNotBlocked(request.auth.uid) &&
+                    existing().status in ['payment_pending', 'confirmed', 'booked', 'waiting'] &&
+                    incoming().status == 'cancelled' &&
+                    incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                  ) ||
+                  (
+                    existing().patientId == request.auth.uid &&
+                    isNotBlocked(request.auth.uid) &&
+                    incoming().diff(existing()).affectedKeys().hasOnly([
+                      'investigationReportUrls', 'investigationReportsUploadedAt', 'updatedAt'
+                    ])
+                  )
+                )
               ) ||
               (
                 existing().patientId == request.auth.uid &&
                 isNotBlocked(request.auth.uid) &&
                 existing().status in ['payment_pending', 'confirmed', 'booked', 'waiting'] &&
-                incoming().status == 'cancelled' &&
-                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                incoming().status == existing().status &&
+                existsAfter(/databases/$(database)/documents/slot_locks/$(incoming().lockId)) &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'date', 'slot', 'lockId', 'rescheduledFrom', 'updatedAt'
+                ])
               )
             )
           )
@@ -1408,7 +1484,8 @@ service cloud.firestore {
             existing().doctorId == request.auth.uid &&
             isApprovedDoctor(request.auth.uid) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'notes', 'diagnosis', 'medicines', 'dietAdvice', 'lifestyleAdvice',
+              'notes', 'chiefComplaint', 'diagnosis', 'medicines', 'prescribedInvestigations',
+              'dietAdvice', 'lifestyleAdvice',
               'aiDraftUsed', 'prakriti', 'agni', 'kostha', 'selectedAcharya', 'medicosData',
               'followUpDays', 'followUpDuration',
               'status', 'clinicName', 'clinicAddress', 'clinicPhone', 'updatedAt'
@@ -1425,6 +1502,137 @@ service cloud.firestore {
           )
         );
 
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection: /diagnostic_flows/{flowId}
+    // De-identified shared clinical question trees & confirmed subtypes
+    // accessible to approved doctors & admin for instant diagnostic reuse.
+    // Strictly contains NO patient PII.
+    // -------------------------------------------------------------------------
+    function isValidDiagnosticFlow(data, flowId) {
+      return data.keys().hasAll([
+          'flowId', 'diseaseKey', 'diseaseLabel', 'pathyMode',
+          'questions', 'branches', 'confirmedSubtypes',
+          'hitCount', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'flowId', 'diseaseKey', 'diseaseLabel', 'pathyMode',
+          'questions', 'branches', 'confirmedSubtypes',
+          'hitCount', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.flowId is string && data.flowId == flowId &&
+        data.diseaseKey is string && data.diseaseKey.size() >= 1 && data.diseaseKey.size() <= 100 &&
+        data.diseaseLabel is string && data.diseaseLabel.size() >= 1 && data.diseaseLabel.size() <= 160 &&
+        data.pathyMode in ['ayurveda', 'allopathy', 'both'] &&
+        data.questions is list && data.questions.size() <= 15 &&
+        (data.questions.size() == 0 || data.questions[0] is map) &&
+        data.branches is list && data.branches.size() <= 40 &&
+        (data.branches.size() == 0 || data.branches[0] is map) &&
+        data.confirmedSubtypes is list && data.confirmedSubtypes.size() <= 20 &&
+        (data.confirmedSubtypes.size() == 0 || data.confirmedSubtypes[0] is map) &&
+        data.hitCount is number && data.hitCount >= 0 && data.hitCount <= 1000000 &&
+        data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /diagnostic_flows/{flowId} {
+      allow get: if isSignedIn() && isValidId(flowId) && (isApprovedDoctor(request.auth.uid) || isAdmin());
+      allow list: if isSignedIn() && (isApprovedDoctor(request.auth.uid) || isAdmin());
+
+      allow create: if isVerified() &&
+        isValidId(flowId) &&
+        (isApprovedDoctor(request.auth.uid) || isAdmin()) &&
+        isValidDiagnosticFlow(incoming(), flowId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerified() &&
+        isValidId(flowId) &&
+        (isApprovedDoctor(request.auth.uid) || isAdmin()) &&
+        isValidDiagnosticFlow(incoming(), flowId) &&
+        incoming().flowId == existing().flowId &&
+        incoming().diseaseKey == existing().diseaseKey &&
+        incoming().pathyMode == existing().pathyMode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection: /medicine_orders/{orderId}
+    // Admin-managed medicine quotes, discounts, payment links & tracking info.
+    // Readable by admin or owning patient; writable strictly by admin.
+    // -------------------------------------------------------------------------
+    function isValidMedicineOrder(data, orderId) {
+      return data.keys().hasAll([
+          'orderId', 'prescriptionId', 'appointmentId', 'patientId', 'patientName',
+          'doctorId', 'doctorName', 'medicines', 'mrpAmount', 'discountAmount',
+          'finalAmount', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orderId', 'prescriptionId', 'appointmentId', 'bookingId',
+          'patientId', 'patientName', 'patientPhone', 'patientEmail',
+          'doctorId', 'doctorName', 'doctorSlug', 'diagnosis', 'medicines',
+          'mrpAmount', 'discountAmount', 'finalAmount', 'paymentUrl',
+          'trackingNumber', 'trackingUrl', 'courierName', 'adminNote',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.orderId == orderId &&
+        isValidId(data.prescriptionId) &&
+        isValidId(data.appointmentId) &&
+        isOptString(data, 'bookingId', 80) &&
+        isValidId(data.patientId) &&
+        data.patientName is string && data.patientName.size() >= 1 && data.patientName.size() <= 120 &&
+        isOptString(data, 'patientPhone', 25) &&
+        isOptString(data, 'patientEmail', 200) &&
+        isValidId(data.doctorId) &&
+        data.doctorName is string && data.doctorName.size() >= 1 && data.doctorName.size() <= 120 &&
+        isOptString(data, 'doctorSlug', 100) &&
+        isOptString(data, 'diagnosis', 400) &&
+        data.medicines is list && data.medicines.size() <= 20 &&
+        (data.medicines.size() == 0 || data.medicines[0] is map) &&
+        data.mrpAmount is number && data.mrpAmount >= 0 && data.mrpAmount <= 1000000 &&
+        data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 1000000 &&
+        data.finalAmount is number && data.finalAmount >= 0 && data.finalAmount <= 1000000 &&
+        isOptString(data, 'paymentUrl', 1000) &&
+        isOptString(data, 'trackingNumber', 120) &&
+        isOptString(data, 'trackingUrl', 500) &&
+        isOptString(data, 'courierName', 100) &&
+        isOptString(data, 'adminNote', 500) &&
+        data.status in ['pending', 'quoted', 'paid', 'shipped', 'delivered', 'cancelled'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /medicine_orders/{orderId} {
+      allow get: if isAdmin() || (
+        isSignedIn() &&
+        isValidId(orderId) &&
+        existing().get('patientId', '') == request.auth.uid
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() &&
+        resource.data.get('patientId', '') == request.auth.uid
+      );
+      allow create: if isVerified() &&
+        isAdmin() &&
+        isValidId(orderId) &&
+        isValidMedicineOrder(incoming(), orderId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() &&
+        isAdmin() &&
+        isValidId(orderId) &&
+        isValidMedicineOrder(incoming(), orderId) &&
+        incoming().orderId == existing().orderId &&
+        incoming().prescriptionId == existing().prescriptionId &&
+        incoming().patientId == existing().patientId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
       allow delete: if isAdmin();
     }
   }

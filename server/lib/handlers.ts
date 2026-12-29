@@ -862,18 +862,39 @@ export async function handleSendPrescriptionEmail(
         typeof body.doctorRegNumber === 'string' ? body.doctorRegNumber.slice(0, 80) : '',
       doctorStateCouncil:
         typeof body.doctorStateCouncil === 'string' ? body.doctorStateCouncil.slice(0, 120) : '',
+      doctorSlug: typeof body.doctorSlug === 'string' ? body.doctorSlug.slice(0, 80) : '',
+      bookingId: typeof body.bookingId === 'string' ? body.bookingId.slice(0, 80) : '',
       clinicName: typeof body.clinicName === 'string' ? body.clinicName.slice(0, 160) : '',
       clinicAddress: typeof body.clinicAddress === 'string' ? body.clinicAddress.slice(0, 300) : '',
       clinicPhone: typeof body.clinicPhone === 'string' ? body.clinicPhone.slice(0, 40) : '',
       date: typeof body.date === 'string' ? body.date.slice(0, 20) : '',
+      chiefComplaint:
+        typeof body.chiefComplaint === 'string' ? body.chiefComplaint.slice(0, 1000) : '',
       diagnosis: typeof body.diagnosis === 'string' ? body.diagnosis.slice(0, 400) : '',
       notes: typeof body.notes === 'string' ? body.notes.slice(0, 2500) : '',
       medicines: Array.isArray(body.medicines)
         ? (body.medicines as { name: string; dose: string; timing: string; duration: string }[])
         : [],
+      investigations: Array.isArray(body.investigations)
+        ? (body.investigations as unknown[])
+            .map((x) => String(x || '').trim().slice(0, 160))
+            .filter(Boolean)
+            .slice(0, 20)
+        : [],
+      healthReportUrl:
+        typeof body.healthReportUrl === 'string' && /^https?:\/\//i.test(body.healthReportUrl.trim())
+          ? body.healthReportUrl.trim().slice(0, 500)
+          : '',
       dietAdvice: typeof body.dietAdvice === 'string' ? body.dietAdvice.slice(0, 1500) : '',
       lifestyleAdvice:
         typeof body.lifestyleAdvice === 'string' ? body.lifestyleAdvice.slice(0, 1500) : '',
+      followUpDuration:
+        typeof body.followUpDuration === 'string' ? body.followUpDuration.slice(0, 80) : '',
+      followUpDate: typeof body.followUpDate === 'string' ? body.followUpDate.slice(0, 40) : '',
+      prescriptionUrl:
+        typeof body.prescriptionUrl === 'string' && /^https?:\/\//i.test(body.prescriptionUrl.trim())
+          ? body.prescriptionUrl.trim().slice(0, 500)
+          : '',
       patientMessage:
         typeof body.patientMessage === 'string' ? body.patientMessage.slice(0, 1000) : '',
     });

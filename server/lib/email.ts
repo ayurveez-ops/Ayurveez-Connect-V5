@@ -135,15 +135,23 @@ export interface PrescriptionEmailInput {
   doctorDegree: string;
   doctorRegNumber: string;
   doctorStateCouncil?: string;
+  doctorSlug?: string;
+  bookingId?: string;
   clinicName?: string;
   clinicAddress?: string;
   clinicPhone?: string;
   date: string;
+  chiefComplaint?: string;
   diagnosis: string;
   notes?: string;
   medicines: { name: string; dose: string; timing: string; duration: string }[];
+  investigations?: string[];
+  healthReportUrl?: string;
   dietAdvice?: string;
   lifestyleAdvice?: string;
+  followUpDuration?: string;
+  followUpDate?: string;
+  prescriptionUrl?: string;
   patientMessage?: string;
 }
 
@@ -195,46 +203,113 @@ export async function sendPrescriptionEmail(
         .join('\n')
     : 'No medicines listed.';
 
-  const safeRxId = String(input.prescriptionId || '').trim();
-  const prescriptionUrl = safeRxId
-    ? `${siteUrl}/rx/${encodeURIComponent(safeRxId)}`
-    : siteUrl;
-  const defaultPatientMessage = `Your Ayurvedic prescription from ${input.doctorName || 'your doctor'} has been approved and is ready. Please follow the prescribed medicines, diet, and lifestyle guidance below. You can view, save as PDF/image, or print your official prescription anytime by clicking the link below.`;
-  const customMessage = String(input.patientMessage || '').trim();
-  const displayMessage = customMessage || defaultPatientMessage;
+  const safeBookingId = String(input.bookingId || '').trim();
+  const cleanInvestigations = Array.isArray(input.investigations)
+    ? input.investigations.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 20)
+    : [];
+  const cleanComplaint = String(input.chiefComplaint || '').trim();
 
-  const subject = `Your Ayurvedic Prescription (${input.prescriptionId}) — ${input.doctorName}`;
+  const orderMedLines = meds
+    .filter((m) => m.name?.trim())
+    .map((m, i) => `${i + 1}. ${m.name.trim()}${m.dose ? ` (${m.dose})` : ''}${m.duration ? ` · ${m.duration}` : ''}`);
+  const orderWaText = [
+    'Namaste Ayurveez Team,',
+    '',
+    'I would like to order my doctor-prescribed medicines and know the *best discounted total price* with delivery details.',
+    input.patientName ? `*Patient:* ${input.patientName}` : '',
+    input.doctorName ? `*Doctor:* ${input.doctorName}` : '',
+    safeBookingId ? `*Booking ID:* ${safeBookingId}` : '',
+    input.diagnosis ? `*Diagnosis:* ${input.diagnosis}` : '',
+    '',
+    orderMedLines.length ? '*Prescribed Medicines to Order:*' : '*Medicines:* Please share quotation for my prescription.',
+    ...orderMedLines,
+    '',
+    'Please confirm the price, discount, and payment link.',
+  ]
+    .filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''))
+    .join('\n');
+  const storeUrl = `https://wa.me/918271890090?text=${encodeURIComponent(orderWaText)}`;
+  const safeStoreUrlAttr = escapeHtml(storeUrl);
+
+  const safeRxId = String(input.prescriptionId || '').trim();
+  const safeSlug = String(input.doctorSlug || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '');
+  const computedRxUrl = safeRxId
+    ? safeSlug
+      ? `${siteUrl}/dr/${safeSlug}?${new URLSearchParams({
+          ...(safeBookingId ? { booking: safeBookingId } : {}),
+          rx: safeRxId,
+        }).toString()}`
+      : `${siteUrl}/rx/${encodeURIComponent(safeRxId)}`
+    : siteUrl;
+  const candidateRxUrl = String(input.prescriptionUrl || '').trim();
+  const prescriptionUrl = /^https?:\/\//i.test(candidateRxUrl) ? candidateRxUrl : computedRxUrl;
+  const safePrescriptionUrlAttr = escapeHtml(prescriptionUrl);
+
+  const computedHealthReportUrl =
+    cleanInvestigations.length > 0
+      ? (() => {
+          const candidate = String(input.healthReportUrl || '').trim();
+          if (/^https?:\/\//i.test(candidate)) return candidate;
+          return safeBookingId
+            ? `${siteUrl}/health-report?booking=${encodeURIComponent(safeBookingId)}`
+            : `${siteUrl}/health-report`;
+        })()
+      : '';
+  const safeHealthReportUrlAttr = escapeHtml(computedHealthReportUrl);
+
+  const followUpDuration = String(input.followUpDuration || '').trim();
+  const followUpDate = String(input.followUpDate || '').trim();
+  const followUpSummary = followUpDuration
+    ? `${followUpDuration}${followUpDate ? ` (${followUpDate})` : ''}`
+    : followUpDate;
+
+  const customMessage = String(input.patientMessage || '').trim();
+
+  const subject = `Your Ayurvedic Prescription & Recovery Plan${safeBookingId ? ` (${safeBookingId})` : ` (${input.prescriptionId})`} — ${input.doctorName}`;
   const text = [
-    `Namaste ${input.patientName},`,
+    `Namaste ${input.patientName} ji,`,
     '',
-    displayMessage,
-    customMessage
-      ? 'Click the link below anytime to view, download as PDF/image, or print your official prescription.'
-      : '',
-    '',
-    `View Prescription Link: ${prescriptionUrl}`,
-    '(Please sign in with your registered Google account to open it securely.)',
-    '',
-    `Doctor: ${input.doctorName} (${input.doctorDegree}, Reg: ${input.doctorRegNumber})`,
+    `Thank you for consulting ${input.doctorName || 'your Ayurvedic Doctor'}${input.clinicName ? ` (${input.clinicName})` : ''}.`,
+    `Your personalized Ayurvedic recovery plan is ready — starting your medicines on time helps your body respond faster before symptoms deepen.`,
+    safeBookingId ? `Booking ID: ${safeBookingId}` : '',
     `Prescription ID: ${input.prescriptionId}`,
     `Date: ${input.date}`,
+    cleanComplaint ? `Chief Complaint: ${cleanComplaint}` : '',
+    input.diagnosis ? `Diagnosis: ${input.diagnosis}` : '',
+    '',
+    `Official Prescription Pad Link:\n${prescriptionUrl}`,
+    '(Please sign in with your registered Google account if prompted.)',
+    '',
+    'Prescribed Medicines (Begin Today):',
+    medLinesText,
+    '',
+    cleanInvestigations.length > 0 ? 'Suggested Investigations:' : '',
+    ...cleanInvestigations.map((inv, idx) => `${idx + 1}. ${inv}`),
+    computedHealthReportUrl
+      ? `\nUpload Investigation Report(s) (up to 3 Google Drive links):\n${computedHealthReportUrl}`
+      : '',
+    '',
+    `Order Genuine Medicines on WhatsApp (+91 8271890090):`,
+    `Message our medicine desk with your prescribed medicines to get the best discounted total price:`,
+    storeUrl,
+    '',
+    followUpSummary
+      ? `Recommended Follow-up: ${followUpSummary}\nTimely review lets us fine-tune your dosage as your doshas rebalance and lock in lasting relief.`
+      : '',
+    customMessage ? `\nDoctor's Note: ${customMessage}` : '',
+    input.dietAdvice ? `\nDiet Advice (Pathya): ${input.dietAdvice}` : '',
+    input.lifestyleAdvice ? `Lifestyle Advice (Vihara): ${input.lifestyleAdvice}` : '',
+    '',
+    `Doctor: ${input.doctorName} (${input.doctorDegree}, Reg: ${input.doctorRegNumber})`,
     input.clinicName
       ? `Clinic: ${input.clinicName}${input.clinicAddress ? ` — ${input.clinicAddress}` : ''}`
       : '',
     '',
-    `Diagnosis: ${input.diagnosis}`,
-    input.notes ? `Notes: ${input.notes}` : '',
-    '',
-    'Medicines:',
-    medLinesText,
-    '',
-    input.dietAdvice ? `Diet Advice (Pathya): ${input.dietAdvice}` : '',
-    input.lifestyleAdvice ? `Lifestyle Advice (Vihara): ${input.lifestyleAdvice}` : '',
-    '',
-    `Open directly: ${prescriptionUrl}`,
-    '',
-    'Warm regards,',
-    'Ayurveez Connect Team (ayurveez@gmail.com)',
+    'Wishing you a swift and lasting recovery,',
+    `${input.doctorName || 'Ayurveez Connect Team'} (ayurveez@gmail.com)`,
   ]
     .filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''))
     .join('\n');
@@ -249,29 +324,46 @@ export async function sendPrescriptionEmail(
             <tr>
               <td style="background:#0D3B2E;padding:22px 26px;color:#FAF6EE;border-bottom:3px solid #C49A3B;">
                 <div style="font-size:21px;font-weight:700;">Ayurveez Connect</div>
-                <div style="font-size:11px;color:#D8B45F;margin-top:3px;letter-spacing:0.14em;text-transform:uppercase;">Approved Ayurvedic Prescription</div>
+                <div style="font-size:11px;color:#D8B45F;margin-top:3px;letter-spacing:0.14em;text-transform:uppercase;">Official Ayurvedic Prescription &amp; Recovery Plan</div>
               </td>
             </tr>
             <tr>
               <td style="padding:24px 26px;">
                 <div style="background:#FDFBF6;border:1px solid #E4D9BE;border-left:4px solid #C49A3B;border-radius:10px;padding:16px 18px;margin-bottom:20px;">
-                  <div style="font-size:16px;font-weight:700;color:#0D3B2E;margin-bottom:6px;">Namaste ${safe(input.patientName)},</div>
-                  <div style="font-size:13.5px;color:#243E35;line-height:1.6;white-space:pre-line;">${safe(displayMessage)}</div>
+                  <div style="font-size:16px;font-weight:700;color:#0D3B2E;margin-bottom:6px;">Namaste ${safe(input.patientName)} ji,</div>
+                  <div style="font-size:13.5px;color:#243E35;line-height:1.6;">
+                    Thank you for consulting <strong>${safe(input.doctorName)}</strong>${input.clinicName ? ` (${safe(input.clinicName)})` : ''}.
+                    Your personalized Ayurvedic recovery plan is ready — <strong>starting your medicines on time helps your body respond faster before symptoms deepen.</strong>
+                  </div>
                   ${
                     customMessage
-                      ? `<div style="font-size:12.5px;color:#4A645B;line-height:1.55;margin-top:8px;">Click the button or link below anytime to view, download as PDF/image, or print your official prescription.</div>`
+                      ? `<div style="margin-top:10px;padding:10px 12px;background:#F5EFE0;border:1px solid #E4D9BE;border-radius:8px;font-size:13px;color:#0D3B2E;line-height:1.55;white-space:pre-line;"><strong>Doctor's Note:</strong> ${safe(customMessage)}</div>`
                       : ''
                   }
                   <div style="margin-top:14px;">
-                    <a href="${prescriptionUrl}" style="display:inline-block;padding:11px 22px;background:#0D3B2E;color:#FAF6EE;text-decoration:none;border-radius:8px;font-size:13px;font-weight:700;">View Prescription Online</a>
+                    <a href="${safePrescriptionUrlAttr}" style="display:inline-block;padding:11px 20px;background:#0D3B2E;color:#FAF6EE;text-decoration:none;border-radius:8px;font-size:13px;font-weight:700;margin-right:8px;margin-bottom:8px;">Open Prescription Pad</a>
+                    <a href="${safeStoreUrlAttr}" style="display:inline-block;padding:11px 20px;background:#C49A3B;color:#0D3B2E;text-decoration:none;border-radius:8px;font-size:13px;font-weight:700;margin-right:8px;margin-bottom:8px;">Order on WhatsApp</a>
+                    ${
+                      computedHealthReportUrl
+                        ? `<a href="${safeHealthReportUrlAttr}" style="display:inline-block;padding:11px 20px;background:#1B6650;color:#FAF6EE;text-decoration:none;border-radius:8px;font-size:13px;font-weight:700;margin-bottom:8px;">Upload Lab Report(s)</a>`
+                        : ''
+                    }
                   </div>
-                  <div style="margin-top:10px;font-size:12px;color:#4A645B;word-break:break-all;">
-                    Prescription link: <a href="${prescriptionUrl}" style="color:#0D3B2E;font-weight:600;text-decoration:underline;">${prescriptionUrl}</a>
+                  <div style="margin-top:8px;font-size:12px;color:#4A645B;">
+                    Order your exact doctor-selected medicines at our discounted clinic rate via WhatsApp (+91 8271890090): <a href="${safeStoreUrlAttr}" style="color:#0D3B2E;font-weight:600;text-decoration:underline;">Chat to Order Medicines</a>
                   </div>
-                  <div style="margin-top:4px;font-size:11px;color:#6A8078;">
-                    Please sign in with your registered Google account to open your prescription securely.
+                  <div style="margin-top:6px;font-size:11.5px;color:#4A645B;word-break:break-all;">
+                    Prescription link: <a href="${safePrescriptionUrlAttr}" style="color:#0D3B2E;font-weight:600;text-decoration:underline;">${safePrescriptionUrlAttr}</a>
                   </div>
                 </div>
+                ${
+                  followUpSummary
+                    ? `<div style="background:#EEF5F1;border:1px solid #B7D4C6;border-radius:10px;padding:12px 15px;margin-bottom:18px;font-size:12.5px;color:#0D3B2E;line-height:1.55;">
+                        <strong>Recommended Follow-up:</strong> ${safe(followUpSummary)}<br/>
+                        <span style="color:#2C4A3F;">Timely review lets us fine-tune your dosage as your doshas rebalance and lock in lasting relief.</span>
+                      </div>`
+                    : ''
+                }
 
                 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-bottom:2px solid #0D3B2E;padding-bottom:14px;margin-bottom:16px;">
                   <tr>
@@ -295,6 +387,14 @@ export async function sendPrescriptionEmail(
                   <strong>Rx ID:</strong> <span style="font-family:monospace;">${safe(input.prescriptionId)}</span>
                 </div>
 
+                ${
+                  cleanComplaint
+                    ? `<div style="margin-bottom:12px;">
+                        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.12em;color:#9E7420;">Chief Complaint</div>
+                        <div style="font-size:13px;color:#243E35;margin-top:3px;line-height:1.5;">${safe(cleanComplaint)}</div>
+                      </div>`
+                    : ''
+                }
                 <div style="margin-bottom:14px;">
                   <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.12em;color:#9E7420;">Diagnosis (Nidana)</div>
                   <div style="font-size:15px;font-weight:700;color:#0D3B2E;margin-top:4px;">${safe(input.diagnosis)}</div>
@@ -324,6 +424,23 @@ export async function sendPrescriptionEmail(
                 </table>
 
                 ${
+                  cleanInvestigations.length > 0
+                    ? `<div style="background:#EEF5F1;border:1px solid #1B6650;border-radius:10px;padding:12px 14px;margin-bottom:14px;">
+                        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#0D3B2E;margin-bottom:6px;">Suggested Investigations</div>
+                        <ol style="margin:0;padding-left:18px;font-size:13px;color:#243E35;line-height:1.6;">
+                          ${cleanInvestigations.map((inv) => `<li>${safe(inv)}</li>`).join('')}
+                        </ol>
+                        ${
+                          computedHealthReportUrl
+                            ? `<div style="margin-top:10px;">
+                                <a href="${safeHealthReportUrlAttr}" style="display:inline-block;padding:9px 16px;background:#1B6650;color:#FAF6EE;text-decoration:none;border-radius:8px;font-size:12px;font-weight:700;">Upload Investigation Report (Google Drive Link)</a>
+                              </div>`
+                            : ''
+                        }
+                      </div>`
+                    : ''
+                }
+                ${
                   input.dietAdvice
                     ? `<div style="background:#FAF6EE;border:1px solid #E4D9BE;border-radius:10px;padding:12px 14px;margin-bottom:12px;">
                         <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#1B6650;">Diet Advice (Pathya)</div>
@@ -341,10 +458,11 @@ export async function sendPrescriptionEmail(
                 }
 
                 <p style="margin:18px 0 6px;">
-                  <a href="${prescriptionUrl}" style="display:inline-block;padding:11px 22px;background:#0D3B2E;color:#FAF6EE;text-decoration:none;border-radius:8px;font-size:13px;font-weight:600;">View &amp; Download Prescription</a>
+                  <a href="${safePrescriptionUrlAttr}" style="display:inline-block;padding:11px 22px;background:#0D3B2E;color:#FAF6EE;text-decoration:none;border-radius:8px;font-size:13px;font-weight:600;margin-right:8px;">View &amp; Download Prescription</a>
+                  <a href="${safeStoreUrlAttr}" style="display:inline-block;padding:11px 22px;background:#C49A3B;color:#0D3B2E;text-decoration:none;border-radius:8px;font-size:13px;font-weight:600;">Order on WhatsApp</a>
                 </p>
                 <p style="margin:0;font-size:11.5px;color:#4A645B;word-break:break-all;">
-                  Or copy this link: <a href="${prescriptionUrl}" style="color:#0D3B2E;font-weight:600;">${prescriptionUrl}</a>
+                  Or copy this link: <a href="${safePrescriptionUrlAttr}" style="color:#0D3B2E;font-weight:600;">${safePrescriptionUrlAttr}</a>
                 </p>
 
                 <p style="margin:22px 0 0;padding-top:14px;border-top:1px solid #E4D9BE;font-size:11px;color:#5A736A;line-height:1.5;">

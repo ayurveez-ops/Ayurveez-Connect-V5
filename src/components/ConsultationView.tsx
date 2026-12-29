@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
-  Printer,
   History,
   ChevronDown,
   ChevronUp,
@@ -15,7 +14,9 @@ import {
   updatePrescriptionFollowUp,
 } from '../lib/firestoreService';
 import {
-  computeFollowUpDateIso,
+  buildDoctorPrescriptionLink,
+  computeFollowUpDateFromLabel,
+  FOLLOW_UP_DURATION_OPTIONS,
   formatDisplayDate,
   isAppointmentConfirmed,
   type Appointment,
@@ -74,11 +75,21 @@ function buildCompactMedicosSnapshot(
   };
 }
 
+function extractTickedInvestigations(payload: MedicosPrescriptionActionPayload): string[] {
+  const list = payload.result.modernMedicineAnalysis?.recommendedInvestigations || [];
+  return list
+    .map((inv) => (typeof inv === 'string' ? inv : inv.testName))
+    .filter((name) => Boolean(name?.trim()) && payload.confirmedInvestigations[name] !== false)
+    .map((name) => name.trim().slice(0, 160))
+    .slice(0, 20);
+}
+
 function mapMedicosPayloadToPrescriptionFields(
   payload: MedicosPrescriptionActionPayload
 ): {
   diagnosis: string;
   medicines: MedicineItem[];
+  prescribedInvestigations: string[];
   dietAdvice: string;
   lifestyleAdvice: string;
   notes: string;
@@ -218,6 +229,10 @@ function mapMedicosPayloadToPrescriptionFields(
   return {
     diagnosis: cleanDiagnosis || 'Clinical Evaluation',
     medicines,
+    prescribedInvestigations: activeInvestigations
+      .map((x) => x.trim().slice(0, 160))
+      .filter(Boolean)
+      .slice(0, 20),
     dietAdvice,
     lifestyleAdvice,
     notes: noteLines.join('\n').slice(0, 2500),
@@ -265,7 +280,8 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
   const [followUpAmount, setFollowUpAmount] = useState<string>('');
   const [followUpUnit, setFollowUpUnit] = useState<'days' | 'weeks' | 'months'>('days');
   const [savingFollowUp, setSavingFollowUp] = useState(false);
-  const [savingMode, setSavingMode] = useState<'draft' | 'approved' | null>(null);
+  const [, setSavingMode] = useState<'draft' | 'approved' | null>(null);
+  const [sendingEmail, setSendingEmail] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [showPastVisits, setShowPastVisits] = useState(false);
@@ -341,15 +357,117 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
 
   const computedFollowUp = useMemo(() => {
     const n = Number(followUpAmount);
-    if (!Number.isFinite(n) || n <= 0) return { days: 0, label: '', dueIso: '' };
+    if (!Number.isFinite(n) || n <= 0) return { days: 0, label: '', dueIso: '', selectValue: '' };
     const mult = followUpUnit === 'months' ? 30 : followUpUnit === 'weeks' ? 7 : 1;
     const days = Math.min(365, Math.round(n * mult));
-    const unitLabel =
-      n === 1 ? followUpUnit.replace(/s$/, '') : followUpUnit;
+    const unitLabel = n === 1 ? followUpUnit.replace(/s$/, '') : followUpUnit;
     const label = `${Math.round(n)} ${unitLabel}`;
-    const dueIso = computeFollowUpDateIso(existingRx?.date || appointment.date, days);
-    return { days, label, dueIso };
+    const dueIso = computeFollowUpDateFromLabel(label, existingRx?.date || appointment.date);
+    const matchedOpt = FOLLOW_UP_DURATION_OPTIONS.find((o) => o.value === label);
+    return { days, label, dueIso, selectValue: matchedOpt ? matchedOpt.value : label };
   }, [followUpAmount, followUpUnit, existingRx?.date, appointment.date]);
+
+  const handleFollowUpSelectChange = (val: string) => {
+    if (!val) {
+      setFollowUpAmount('');
+      setFollowUpUnit('days');
+      return;
+    }
+    const lower = val.toLowerCase();
+    const numMatch = lower.match(/(\d+)/);
+    const num = numMatch ? numMatch[1] : '7';
+    setFollowUpAmount(num);
+    if (lower.includes('month')) setFollowUpUnit('months');
+    else if (lower.includes('week')) setFollowUpUnit('weeks');
+    else setFollowUpUnit('days');
+  };
+
+  const handleSendEmailWithPayload = async (
+    payload: MedicosPrescriptionActionPayload | null,
+    noteOverride: string
+  ) => {
+    const recipient = (appointment.patientEmail || '').trim();
+    if (!recipient) {
+      setError('No email address found for this patient on the appointment.');
+      return;
+    }
+    if (isLocalDemo) {
+      setNotice(`Demo mode: Email preview prepared for ${recipient} (no live email sent for local demo patients).`);
+      return;
+    }
+    setSendingEmail(true);
+    setError(null);
+    setNotice(null);
+    try {
+      let rxToSend = existingRx;
+      if (!rxToSend && payload) {
+        const mapped = mapMedicosPayloadToPrescriptionFields(payload);
+        rxToSend = await savePrescriptionRecord({
+          existingId: undefined,
+          appointment,
+          doctor,
+          notes: mapped.notes,
+          chiefComplaint: payload.chiefComplaint || appointment.symptoms || '',
+          diagnosis: mapped.diagnosis,
+          medicines: mapped.medicines,
+          prescribedInvestigations: mapped.prescribedInvestigations,
+          dietAdvice: mapped.dietAdvice,
+          lifestyleAdvice: mapped.lifestyleAdvice,
+          aiDraftUsed: true,
+          prakriti: payload.patientPrakriti,
+          agni: payload.patientAgni,
+          kostha: payload.patientKostha,
+          selectedAcharya: payload.selectedAcharya,
+          medicosData: mapped.medicosData,
+          followUpDays: computedFollowUp.days > 0 ? computedFollowUp.days : undefined,
+          followUpDuration: computedFollowUp.label || undefined,
+          status: 'approved',
+        });
+        setExistingRx(rxToSend);
+        onApproved();
+      }
+      if (!rxToSend) {
+        setError('Please generate the diagnosis first before sending the prescription email.');
+        return;
+      }
+      const rxUrl = buildDoctorPrescriptionLink({
+        prescriptionId: rxToSend.prescriptionId,
+        doctorSlug: doctor.slug,
+        bookingId: appointment.bookingId || appointment.appointmentId,
+      });
+      const emailResult = await triggerPrescriptionEmail(
+        recipient,
+        rxToSend,
+        noteOverride,
+        {
+          doctorSlug: doctor.slug,
+          bookingId: appointment.bookingId || appointment.appointmentId,
+          followUpDuration: computedFollowUp.label,
+          followUpDate: computedFollowUp.dueIso ? formatDisplayDate(computedFollowUp.dueIso) : '',
+          prescriptionUrl: rxUrl,
+          investigations:
+            rxToSend.prescribedInvestigations ||
+            (payload ? extractTickedInvestigations(payload) : []),
+          chiefComplaint: rxToSend.chiefComplaint || payload?.chiefComplaint || appointment.symptoms || '',
+        }
+      );
+      if (emailResult.sent) {
+        setNotice(
+          `Prescription & recovery plan emailed to ${recipient} from ayurveez@gmail.com.`
+        );
+      } else if (!emailResult.configured) {
+        setNotice(
+          'Prescription saved in the app. Live email sending requires SMTP_APP_PASSWORD to be configured on the server.'
+        );
+      } else {
+        setError(`Could not send email: ${emailResult.message}`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send email.');
+    } finally {
+      setSendingEmail(false);
+    }
+  };
 
   const handleSaveApprovedFollowUp = async () => {
     if (!existingRx) return;
@@ -454,8 +572,10 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
           patientGender: appointment.patientGender,
           date: appointment.date,
           notes: mapped.notes,
+          chiefComplaint: payload.chiefComplaint || appointment.symptoms || '',
           diagnosis: mapped.diagnosis,
           medicines: mapped.medicines,
+          prescribedInvestigations: mapped.prescribedInvestigations,
           dietAdvice: mapped.dietAdvice,
           lifestyleAdvice: mapped.lifestyleAdvice,
           aiDraftUsed: true,
@@ -493,8 +613,10 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
         appointment,
         doctor,
         notes: mapped.notes,
+        chiefComplaint: payload.chiefComplaint || appointment.symptoms || '',
         diagnosis: mapped.diagnosis,
         medicines: mapped.medicines,
+        prescribedInvestigations: mapped.prescribedInvestigations,
         dietAdvice: mapped.dietAdvice,
         lifestyleAdvice: mapped.lifestyleAdvice,
         aiDraftUsed: true,
@@ -573,100 +695,43 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
   }
 
   const followUpPanel = (
-    <div className="space-y-3">
-      {/* Re-consultation / Follow-up Duration Box */}
-      <section className="p-4 sm:p-5 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold text-[#0D3B2E]">
-              Re-consultation / Follow-up Duration
-            </h3>
-            <p className="text-xs text-[#4A645B]">
-              Set after how long the patient should revisit according to the diagnosed disease (used for WhatsApp &amp; portal reminders).
-            </p>
-          </div>
-          {computedFollowUp.dueIso && (
-            <span className="px-2.5 py-1 rounded-lg bg-[#E3EFEA] border border-[#1B6650]/30 text-xs font-semibold text-[#1B6650] tabular-nums">
-              Due: {formatDisplayDate(computedFollowUp.dueIso)}
-            </span>
+    <div className="inline-flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl bg-[#FDFBF6] border border-[#E4D9BE]">
+      <label
+        htmlFor="avz-followup-select"
+        className="text-[11px] font-bold uppercase tracking-wider text-[#0D3B2E] shrink-0"
+      >
+        Follow-up:
+      </label>
+      <select
+        id="avz-followup-select"
+        value={computedFollowUp.selectValue}
+        onChange={(e) => handleFollowUpSelectChange(e.target.value)}
+        className="px-2.5 py-1 rounded-lg bg-white border border-[#E4D9BE] text-xs font-semibold text-[#0D3B2E] cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#C49A3B]/40"
+      >
+        {FOLLOW_UP_DURATION_OPTIONS.map((opt) => (
+          <option key={opt.value || 'none'} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
+        {computedFollowUp.selectValue &&
+          !FOLLOW_UP_DURATION_OPTIONS.some((o) => o.value === computedFollowUp.selectValue) && (
+            <option value={computedFollowUp.selectValue}>{computedFollowUp.selectValue}</option>
           )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {[
-            { label: '7 days', n: '7', u: 'days' as const },
-            { label: '14 days', n: '14', u: 'days' as const },
-            { label: '1 month', n: '1', u: 'months' as const },
-            { label: '3 months', n: '3', u: 'months' as const },
-          ].map((preset) => {
-            const active = followUpAmount === preset.n && followUpUnit === preset.u;
-            return (
-              <button
-                key={preset.label}
-                type="button"
-                onClick={() => {
-                  setFollowUpAmount(preset.n);
-                  setFollowUpUnit(preset.u);
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
-                  active
-                    ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E]'
-                    : 'bg-white text-[#0D3B2E] border-[#E4D9BE] hover:border-[#0D3B2E]'
-                }`}
-              >
-                {preset.label}
-              </button>
-            );
-          })}
-
-          <div className="flex items-center gap-1.5">
-            <input
-              type="number"
-              min={0}
-              max={365}
-              value={followUpAmount}
-              onChange={(e) => setFollowUpAmount(e.target.value)}
-              placeholder="Custom"
-              className="w-24 px-3 py-1.5 rounded-lg bg-white border border-[#E4D9BE] text-sm text-[#102A22] tabular-nums"
-            />
-            <select
-              value={followUpUnit}
-              onChange={(e) => setFollowUpUnit(e.target.value as 'days' | 'weeks' | 'months')}
-              className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E4D9BE] text-xs font-semibold text-[#0D3B2E]"
-            >
-              <option value="days">Days</option>
-              <option value="weeks">Weeks</option>
-              <option value="months">Months</option>
-            </select>
-          </div>
-
-          {isApproved && existingRx && (
-            <button
-              type="button"
-              disabled={savingFollowUp}
-              onClick={() => void handleSaveApprovedFollowUp()}
-              className="px-4 py-1.5 rounded-lg bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-semibold cursor-pointer disabled:opacity-50"
-            >
-              {savingFollowUp ? 'Saving...' : 'Save Reminder'}
-            </button>
-          )}
-        </div>
-      </section>
-
-      {/* Optional Personal Email / WhatsApp Note */}
-      {!isApproved && (
-        <section className="p-4 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] flex flex-col sm:flex-row sm:items-center gap-3">
-          <label className="text-xs font-semibold text-[#0D3B2E] shrink-0">
-            Note for patient email / WhatsApp (optional)
-          </label>
-          <input
-            type="text"
-            value={patientMessage}
-            onChange={(e) => setPatientMessage(e.target.value)}
-            placeholder={`Sent to ${appointment.patientEmail || appointment.whatsappNumber || 'patient'} with the approved prescription...`}
-            className="flex-1 px-3.5 py-2 rounded-xl bg-white border border-[#E4D9BE] text-sm text-[#102A22] focus:outline-none focus:ring-2 focus:ring-[#C49A3B]/50 focus:border-[#0D3B2E]"
-          />
-        </section>
+      </select>
+      {computedFollowUp.dueIso && (
+        <span className="px-2 py-0.5 rounded-md bg-[#E3EFEA] border border-[#1B6650]/30 text-[10.5px] font-semibold text-[#1B6650] tabular-nums">
+          {formatDisplayDate(computedFollowUp.dueIso)}
+        </span>
+      )}
+      {isApproved && existingRx && (
+        <button
+          type="button"
+          disabled={savingFollowUp}
+          onClick={() => void handleSaveApprovedFollowUp()}
+          className="px-2.5 py-1 rounded-lg bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+        >
+          {savingFollowUp ? 'Saving...' : 'Save'}
+        </button>
       )}
     </div>
   );
@@ -701,16 +766,6 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
           </p>
         </div>
 
-        {existingRx && (
-          <button
-            type="button"
-            onClick={() => setPrintRx(existingRx)}
-            className="self-start inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#0D3B2E] text-[#0D3B2E] hover:bg-[#0D3B2E]/5 text-xs font-semibold cursor-pointer"
-          >
-            <Printer className="w-4 h-4" />
-            <span>Print / Download PDF</span>
-          </button>
-        )}
       </div>
 
 
@@ -777,14 +832,6 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
             <span className="font-medium">
               This prescription is approved and visible in {appointment.patientName}&apos;s portal.
             </span>
-            <button
-              type="button"
-              onClick={() => setPrintRx(existingRx)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0D3B2E] text-[#FAF6EE] text-xs font-semibold cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Print / Save PDF</span>
-            </button>
           </div>
           {followUpPanel}
           <PrescriptionPadView
@@ -797,6 +844,7 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
             patientPrakriti={initialSnapshot.prakriti || existingRx.prakriti || ''}
             patientAgni={initialSnapshot.agni || existingRx.agni || ''}
             patientKostha={initialSnapshot.kostha || existingRx.kostha || ''}
+            chiefComplaint={existingRx.chiefComplaint || appointment.symptoms || ''}
             diseaseInput={initialSnapshot.diseaseInput}
             confirmedMedicines={initialSnapshot.confirmedMedicines}
             confirmedShodhana={initialSnapshot.confirmedShodhana}
@@ -824,14 +872,6 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
                   Approved prescription · {existingRx.medicines.length} medicine(s)
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setPrintRx(existingRx)}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0D3B2E] text-[#FAF6EE] text-xs font-semibold cursor-pointer"
-              >
-                <Printer className="w-4 h-4 text-[#D8B45F]" />
-                <span>View / Print Prescription Pad</span>
-              </button>
             </div>
           </div>
         </div>
@@ -857,20 +897,28 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
             weightKg: appointment.patientWeightKg,
             heightCm: appointment.patientHeightCm,
             bmi: appointment.patientBmi,
+            driveRecordsUrl: appointment.driveRecordsUrl,
           }}
           initialSnapshot={initialSnapshot}
           doctorInfo={doctorInfo}
           dateOverride={appointment.date}
           customFooterNote="Official Ayurvedic teleconsultation prescription verified and approved by the consulting physician. In case of emergency, please visit the nearest hospital."
           onSaveDraftPrescription={(p) => handleMedicosSave(p, 'draft')}
-          saveDraftBusy={savingMode === 'draft'}
-          onApprovePrescription={(p) => handleMedicosSave(p, 'approved')}
-          approveBusy={savingMode === 'approved'}
-          approveLabel="Approve & Send to Patient"
+          saveDraftBusy={false}
           followUpSlot={followUpPanel}
           followUpDurationLabel={computedFollowUp.label}
+          followUpDateIso={computedFollowUp.dueIso}
+          doctorSlug={doctor.slug}
+          bookingId={appointment.bookingId || appointment.appointmentId}
+          prescriptionId={existingRx?.prescriptionId}
           patientEmailNote={patientMessage}
+          onPatientEmailNoteChange={setPatientMessage}
+          patientEmailAddress={appointment.patientEmail || ''}
+          onSendPatientEmail={handleSendEmailWithPayload}
+          sendEmailBusy={sendingEmail}
           patientPhoneForWhatsApp={appointment.whatsappNumber || appointment.patientMobile || ''}
+          medicineFulfillmentMode={doctor.medicineFulfillmentMode || 'ayurveez'}
+          doctorWhatsapp={doctor.publicWhatsappNumber || doctor.clinics[0]?.phone || ''}
           hideHeading
         />
       )}

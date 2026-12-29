@@ -11,6 +11,7 @@ import { getCopy } from '../lib/i18n';
 import { listApprovedDoctors } from '../lib/firestoreService';
 import type { DoctorPublic } from '../lib/types';
 import type { AppRoute } from './ShellHeader';
+import heroConsultationImg from '../assets/images/ayurveda_consultation_hero_1798555121793.jpg';
 
 interface HomePageProps {
   navigate: (next: AppRoute) => void;
@@ -91,11 +92,12 @@ export const HomePage: React.FC<HomePageProps> = ({ navigate, scrollToSection })
             </div>
           </div>
 
-          <div className="lg:col-span-5 relative min-h-[260px] sm:min-h-[340px]">
+          <div className="lg:col-span-5 relative min-h-[260px] sm:min-h-[360px] bg-[#E3EFEA] overflow-hidden">
             <img
-              src="/src/assets/images/ayurveez_hero_1798117832607.jpg"
-              alt="Ayurvedic herbs, brass mortar, golden turmeric, and warm decoction for home consultation"
-              className="w-full h-full object-cover object-right"
+              src={heroConsultationImg}
+              alt="Ayurvedic doctor consulting warmly with a patient across a wooden desk in a sunlit clinic"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover object-center lg:h-full"
             />
           </div>
         </div>

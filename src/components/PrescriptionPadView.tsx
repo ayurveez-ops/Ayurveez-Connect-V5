@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import type { MedicalAnalysisResult } from '../services/geminiMedical';
+import { formatShortDiagnosis } from '../utils/prescriptionArchive';
 
 export interface PrescriptionDoctorInfo {
   name?: string;
@@ -35,6 +36,7 @@ interface PrescriptionPadViewProps {
   patientPrakriti: string;
   patientAgni: string;
   patientKostha: string;
+  chiefComplaint?: string;
   diseaseInput: string;
   confirmedMedicines: Record<string, boolean>;
   confirmedShodhana: Record<string, boolean>;
@@ -65,6 +67,7 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
   patientPrakriti,
   patientAgni,
   patientKostha,
+  chiefComplaint = '',
   diseaseInput,
   confirmedMedicines,
   confirmedShodhana,
@@ -99,6 +102,10 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
   const [fitToScreen, setFitToScreen] = useState<boolean>(true);
   const [mobileScale, setMobileScale] = useState<number>(1);
+
+  useEffect(() => {
+    setArchivedSuccess(false);
+  }, [result, diseaseInput]);
 
   useEffect(() => {
     if (!isEmbedded) {
@@ -214,14 +221,13 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
       .trim();
   };
 
-  // Clean diagnosis text helper (removes any "Samprapti Evaluation for <Age> <Gender>" suffix)
-  const cleanDiagnosisText = (
-    result.ayurvedicAnalysis.vyadhiVinischaya ||
-    diseaseInput ||
-    'Clinical Evaluation'
-  )
-    .replace(/\s*[-–—•]?\s*Samprapti Evaluation for[^[\n]*/gi, '')
-    .trim();
+  // Short diagnosis text helper: keeps only diagnosed disease name + type (or acute/chronic)
+  const cleanDiagnosisText = formatShortDiagnosis(
+    diseaseInput.trim() ||
+      result.diagnosisSubtype?.primaryType ||
+      result.ayurvedicAnalysis.vyadhiVinischaya,
+    result.ayurvedicAnalysis.vyadhiVinischaya
+  );
 
   /**
    * Pure HTML5 2D Canvas renderer that draws the complete official
@@ -387,34 +393,49 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
 
     y += vitalsBoxHeight + 16;
 
+    // Chief Complaint (optional, shown cleanly when present)
+    const complaintClean = chiefComplaint.trim();
+    if (complaintClean) {
+      const boxStartY = y;
+      const estimatedLines = Math.max(1, Math.min(4, Math.ceil(complaintClean.length / 82)));
+      const ccHeight = Math.max(30, estimatedLines * 15 + 14);
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 1;
+      ctx.fillRect(pad, boxStartY, contentWidth, ccHeight);
+      ctx.strokeRect(pad, boxStartY, contentWidth, ccHeight);
+
+      ctx.fillStyle = '#065f46';
+      ctx.font = '800 10.5px sans-serif';
+      ctx.fillText('CHIEF COMPLAINT :', pad + 14, boxStartY + 19);
+      const endY = wrapText(
+        complaintClean.slice(0, 320),
+        pad + 135,
+        boxStartY + 19,
+        contentWidth - 150,
+        15,
+        '600 11px sans-serif',
+        '#1e293b'
+      );
+      y = Math.max(boxStartY + ccHeight, endY + 4) + 10;
+    }
+
     // Clinical Diagnosis Box (High visibility)
     const diagnosisText = cleanDiagnosisText;
     ctx.fillStyle = '#f0fdf4';
     ctx.strokeStyle = '#059669';
     ctx.lineWidth = 1.5;
-    ctx.fillRect(pad, y, contentWidth, 44);
-    ctx.strokeRect(pad, y, contentWidth, 44);
+    ctx.fillRect(pad, y, contentWidth, 38);
+    ctx.strokeRect(pad, y, contentWidth, 38);
 
     ctx.fillStyle = '#065f46';
     ctx.font = '900 12px sans-serif';
-    ctx.fillText('DIAGNOSIS :', pad + 14, y + 18);
+    ctx.fillText('DIAGNOSIS :', pad + 14, y + 23);
     ctx.fillStyle = '#0f172a';
     ctx.font = '900 14px sans-serif';
-    ctx.fillText(diagnosisText, pad + 105, y + 18);
+    ctx.fillText(diagnosisText, pad + 105, y + 23);
 
-    if (activeShloka) {
-      ctx.fillStyle = '#475569';
-      ctx.font = 'italic 10.5px sans-serif';
-      ctx.fillText(
-        `Classical Reference: ${activeShloka.sourceBook} (${activeShloka.chapterAndVerse})${
-          acharyaProto ? ` • ${acharyaProto.acharyaName}` : ''
-        }`,
-        pad + 14,
-        y + 35
-      );
-    }
-
-    y += 62;
+    y += 56;
     ctx.fillStyle = '#065f46';
     ctx.font = '900 26px serif';
     ctx.fillText('℞', pad, y);
@@ -898,6 +919,13 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
         </div>
       )}
 
+      {archivedSuccess && (
+        <div className="max-w-4xl mx-auto p-3 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-bold flex items-center gap-2 print:hidden">
+          <BookmarkCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+          <span>Saved to Clinic Archive! You can reopen it anytime from Saved Archive.</span>
+        </div>
+      )}
+
       {savedSuccess && (
         <div className="max-w-4xl mx-auto p-3 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-bold flex items-center justify-between gap-2 print:hidden animate-in fade-in">
           <div className="flex items-center gap-2">
@@ -1140,40 +1168,32 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
               )}
             </div>
 
-            {/* CLINICAL DIAGNOSIS BOX (HIGH-CONTRAST & CLEARLY VISIBLE) */}
-            <div className="mb-3.5 py-2.5 px-3.5 rounded-xl bg-amber-50/70 border-2 border-emerald-600/40 font-sans flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
-              <div className="flex items-baseline gap-2 flex-wrap">
-                <span
-                  className="text-[11px] sm:text-xs font-black tracking-wider uppercase text-emerald-900 shrink-0"
-                  style={{ color: '#064e3b' }}
-                >
-                  DIAGNOSIS :
+            {/* CHIEF COMPLAINT (SHOWN WHEN PRESENT) */}
+            {chiefComplaint.trim() && (
+              <div className="mb-2.5 py-2 px-3.5 rounded-xl bg-slate-50 border border-slate-200 font-sans flex items-baseline gap-2 flex-wrap">
+                <span className="text-[10px] sm:text-[11px] font-black tracking-wider uppercase text-emerald-800 shrink-0">
+                  CHIEF COMPLAINT :
                 </span>
-                <h3
-                  className="font-black text-sm sm:text-base text-slate-950 leading-snug"
-                  style={{ color: '#0f172a' }}
-                >
-                  {cleanDiagnosisText}
-                </h3>
-              </div>
-              {acharyaProto ? (
-                <p className="text-[9.5px] sm:text-[10.5px] text-slate-600 font-medium italic">
-                  {acharyaProto.acharyaName} • Disease Ref:{' '}
-                  {acharyaProto.isDirectlyMentioned === false || acharyaProto.shlokaReference?.shlokaSanskrit === 'NA'
-                    ? 'NA'
-                    : `${acharyaProto.shlokaReference.sourceBook} (${acharyaProto.shlokaReference.chapterAndVerse})`}{' '}
-                  | Chikitsa Ref:{' '}
-                  {acharyaProto.chikitsaSutra === 'NA' || acharyaProto.chikitsaSutraReference === 'NA'
-                    ? 'NA'
-                    : acharyaProto.chikitsaSutraReference}
+                <p className="text-[11.5px] sm:text-xs font-semibold text-slate-800 leading-snug break-words">
+                  {chiefComplaint.trim()}
                 </p>
-              ) : (
-                activeShloka && (
-                  <p className="text-[9.5px] sm:text-[10.5px] text-slate-600 font-medium italic">
-                    Ref: {activeShloka.sourceBook} ({activeShloka.chapterAndVerse})
-                  </p>
-                )
-              )}
+              </div>
+            )}
+
+            {/* CLINICAL DIAGNOSIS BOX (HIGH-CONTRAST & CLEARLY VISIBLE) */}
+            <div className="mb-3.5 py-2.5 px-3.5 rounded-xl bg-amber-50/70 border-2 border-emerald-600/40 font-sans flex items-baseline gap-2 flex-wrap">
+              <span
+                className="text-[11px] sm:text-xs font-black tracking-wider uppercase text-emerald-900 shrink-0"
+                style={{ color: '#064e3b' }}
+              >
+                DIAGNOSIS :
+              </span>
+              <h3
+                className="font-black text-sm sm:text-base text-slate-950 leading-snug"
+                style={{ color: '#0f172a' }}
+              >
+                {cleanDiagnosisText}
+              </h3>
             </div>
 
             {/* PRESCRIPTION SYMBOL (℞) */}
@@ -1186,13 +1206,8 @@ export const PrescriptionPadView: React.FC<PrescriptionPadViewProps> = ({
             {/* ================= 1. AYURVEDIC SHAMANA AUSHADHA ================= */}
             {activeShamana.length > 0 && (
               <div className="mb-3.5 space-y-1.5 font-sans">
-                <h4 className="text-[10.5px] sm:text-xs font-black text-emerald-800 uppercase tracking-wider pb-1 border-b border-emerald-100 flex items-center justify-between">
-                  <span>1. Classical Ayurvedic Formulations (Shamana Chikitsa)</span>
-                  {acharyaProto && (
-                    <span className="text-[9.5px] font-bold text-emerald-700">
-                      {acharyaProto.acharyaName} Protocol
-                    </span>
-                  )}
+                <h4 className="text-[10.5px] sm:text-xs font-black text-emerald-800 uppercase tracking-wider pb-1 border-b border-emerald-100">
+                  1. Classical Ayurvedic Formulations (Shamana Chikitsa)
                 </h4>
 
                 <div className="overflow-x-auto">

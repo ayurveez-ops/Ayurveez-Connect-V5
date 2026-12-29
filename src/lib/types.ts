@@ -251,6 +251,13 @@ export interface UserProfile {
   mobile?: string;
   age?: number;
   gender?: '' | 'Female' | 'Male' | 'Other';
+  address?: string;
+  bloodGroup?: string;
+  allergies?: string;
+  chronicConditions?: string;
+  heightCm?: number;
+  weightKg?: number;
+  emergencyContact?: string;
   preferredLanguage?: string;
   blocked?: boolean;
   blockedReason?: string;
@@ -304,6 +311,8 @@ export interface DoctorPublic {
   preferredLanguage?: string;
   languages?: string[];
   approvalStatus: ApprovalStatus;
+  medicineFulfillmentMode?: 'ayurveez' | 'self';
+  publicWhatsappNumber?: string;
   rejectionReason?: string;
   blocked?: boolean;
   blockedReason?: string;
@@ -360,6 +369,13 @@ export interface Appointment {
   symptomDuration?: string;
   symptoms: string;
   medicalHistory?: string;
+  driveRecordsUrl?: string;
+  prescribedInvestigations?: string[];
+  investigationReportUrls?: string[];
+  investigationReportsUploadedAt?: unknown;
+  isFreeFollowUp?: boolean;
+  followUpOfAppointmentId?: string;
+  rescheduledFrom?: string;
   consentGiven: boolean;
   date: string;
   slot: string;
@@ -416,8 +432,10 @@ export interface Prescription {
   patientGender: 'Female' | 'Male' | 'Other';
   date: string;
   notes?: string;
+  chiefComplaint?: string;
   diagnosis: string;
   medicines: MedicineItem[];
+  prescribedInvestigations?: string[];
   dietAdvice?: string;
   lifestyleAdvice?: string;
   aiDraftUsed?: boolean;
@@ -429,6 +447,43 @@ export interface Prescription {
   followUpDays?: number;
   followUpDuration?: string;
   status: 'draft' | 'approved';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type MedicineFulfillmentMode = 'ayurveez' | 'self';
+
+export type MedicineOrderStatus =
+  | 'pending'
+  | 'quoted'
+  | 'paid'
+  | 'shipped'
+  | 'delivered'
+  | 'cancelled';
+
+export interface MedicineOrder {
+  orderId: string;
+  prescriptionId: string;
+  appointmentId: string;
+  bookingId?: string;
+  patientId: string;
+  patientName: string;
+  patientPhone?: string;
+  patientEmail?: string;
+  doctorId: string;
+  doctorName: string;
+  doctorSlug?: string;
+  diagnosis?: string;
+  medicines: MedicineItem[];
+  mrpAmount: number;
+  discountAmount: number;
+  finalAmount: number;
+  paymentUrl?: string;
+  trackingNumber?: string;
+  trackingUrl?: string;
+  courierName?: string;
+  adminNote?: string;
+  status: MedicineOrderStatus;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -1275,14 +1330,400 @@ export function buildTeamSalaryPaidWhatsAppUrl(input: {
   return `https://wa.me/91${digits}?text=${encodeURIComponent(lines.join('\n'))}`;
 }
 
-export const AYURVEEZ_MEDICATIONS_STORE_URL = 'https://ayurveez-healthcare.vercel.app/medications';
+export const AYURVEEZ_ADMIN_ORDER_WHATSAPP = AYURVEEZ_SUPPORT_WHATSAPP;
+export const AYURVEEZ_MEDICATIONS_STORE_URL = `https://wa.me/91${AYURVEEZ_SUPPORT_WHATSAPP}`;
+
+export function buildHealthReportUploadUrl(input: {
+  origin?: string;
+  bookingId?: string;
+}): string {
+  const base = (
+    input.origin ||
+    (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '')
+  ).replace(/\/+$/, '');
+  const booking = (input.bookingId || '').trim();
+  if (!base) return booking ? `/health-report?booking=${encodeURIComponent(booking)}` : '/health-report';
+  return booking
+    ? `${base}/health-report?booking=${encodeURIComponent(booking)}`
+    : `${base}/health-report`;
+}
+
+export function buildAdminMedicineOrderWhatsAppUrl(input: {
+  patientName?: string;
+  patientPhone?: string;
+  doctorName?: string;
+  doctorWhatsapp?: string;
+  fulfillmentMode?: MedicineFulfillmentMode;
+  bookingId?: string;
+  diagnosis?: string;
+  medicines: {
+    medicineName?: string;
+    name?: string;
+    dosage?: string;
+    dose?: string;
+    timing?: string;
+    duration?: string;
+  }[];
+}): string {
+  const docDigits = (input.doctorWhatsapp || '').replace(/\D/g, '').slice(-10);
+  const isSelfManaged = input.fulfillmentMode === 'self' && docDigits.length === 10;
+  const targetDigits = isSelfManaged ? docDigits : AYURVEEZ_ADMIN_ORDER_WHATSAPP;
+  const recipient = isSelfManaged
+    ? `Dr. ${input.doctorName?.replace(/^Dr\.?\s*/i, '').trim() || 'Doctor'}`
+    : 'Ayurveez Team';
+
+  const medLines = input.medicines
+    .map((m) => {
+      const label = (m.medicineName || m.name || '').trim();
+      if (!label) return '';
+      const dose = (m.dosage || m.dose || '').trim();
+      const parts = [label, dose ? `(${dose})` : '', m.duration ? `· ${m.duration}` : ''].filter(Boolean);
+      return parts.join(' ');
+    })
+    .filter(Boolean)
+    .map((line, i) => `${i + 1}. ${line}`);
+
+  const lines = [
+    `Namaste ${recipient},`,
+    '',
+    isSelfManaged
+      ? `I would like to order the prescribed medicines directly from your clinic and confirm total cost and delivery/pickup details.`
+      : `I would like to order my doctor-prescribed medicines and know the *best discounted total price* with delivery details.`,
+    input.patientName?.trim() ? `*Patient:* ${input.patientName.trim()}` : '',
+    input.patientPhone?.trim() ? `*Phone:* ${input.patientPhone.trim()}` : '',
+    input.doctorName?.trim() ? `*Doctor:* ${input.doctorName.trim()}` : '',
+    input.bookingId?.trim() ? `*Booking ID:* ${input.bookingId.trim()}` : '',
+    input.diagnosis?.trim() ? `*Diagnosis:* ${input.diagnosis.trim()}` : '',
+    '',
+    medLines.length > 0 ? '*Prescribed Medicines to Order:*' : '*Medicines:* Please share quotation for my prescription.',
+    ...medLines,
+    '',
+    isSelfManaged
+      ? `Please confirm availability, total charges, and how to receive the medicines.`
+      : `Please confirm the price, discount, and payment link.`,
+  ].filter((line, i, arr) => {
+    if (line !== '') return true;
+    return i > 0 && arr[i - 1] !== '';
+  });
+
+  return `https://wa.me/91${targetDigits}?text=${encodeURIComponent(lines.join('\n'))}`;
+}
+
+export function getMedicineOrderWhatsAppLabel(status: MedicineOrderStatus): string {
+  switch (status) {
+    case 'quoted':
+      return 'Send Payment Link';
+    case 'paid':
+      return 'Send Paid Confirmation';
+    case 'shipped':
+      return 'Send Tracking Details';
+    case 'delivered':
+      return 'Send Delivery Note';
+    case 'cancelled':
+      return 'Send Cancellation Note';
+    case 'pending':
+    default:
+      return 'Send WhatsApp Quote';
+  }
+}
+
+export function buildAdminDiscountOrderWhatsAppUrl(input: {
+  order: MedicineOrder;
+}): string {
+  const o = input.order;
+  const digits = (o.patientPhone || '').replace(/\D/g, '').slice(-10);
+  const patientLabel = o.patientName?.trim() || 'Patient';
+  const doctorLabel = o.doctorName || 'Ayurveez Connect';
+  const medLines = (o.medicines || [])
+    .filter((m) => m.name?.trim())
+    .map(
+      (m, i) =>
+        `${i + 1}. *${m.name.trim()}*${m.dose ? ` (${m.dose})` : ''}${m.duration ? ` · ${m.duration}` : ''}`
+    );
+
+  const pricingBlock = [
+    o.mrpAmount > 0 ? `*Total MRP:* Rs. ${o.mrpAmount.toFixed(2)}` : '',
+    o.discountAmount > 0 ? `*Special Discount:* -Rs. ${o.discountAmount.toFixed(2)}` : '',
+    o.finalAmount > 0 ? `*Final Payable Amount:* Rs. ${o.finalAmount.toFixed(2)}` : '',
+  ].filter(Boolean);
+
+  let lines: string[] = [];
+
+  if (o.status === 'quoted') {
+    lines = [
+      `Namaste ${patientLabel} ji,`,
+      '',
+      `Your medicine quotation from *${doctorLabel}* is ready with an exclusive clinic discount.`,
+      o.bookingId ? `*Booking ID:* ${o.bookingId}` : '',
+      '',
+      medLines.length > 0 ? '*Medicines Included:*' : '',
+      ...medLines,
+      '',
+      ...pricingBlock,
+      o.paymentUrl?.trim()
+        ? `\n*Complete Secure Payment & Enter Delivery Address:*\n${o.paymentUrl.trim()}`
+        : '',
+      o.adminNote?.trim() ? `\n*Note:* ${o.adminNote.trim()}` : '',
+      '',
+      `Please reply here if you have any questions.\n*Ayurveez Healthcare*`,
+    ];
+  } else if (o.status === 'paid') {
+    lines = [
+      `Namaste ${patientLabel} ji,`,
+      '',
+      `Your payment${o.finalAmount > 0 ? ` of *Rs. ${o.finalAmount.toFixed(2)}*` : ''} has been *verified* for your prescribed medicines from *${doctorLabel}*.`,
+      o.bookingId ? `*Booking ID:* ${o.bookingId}` : '',
+      '',
+      `Our pharmacy team is now *processing and packaging* your order carefully. We will share tracking details on WhatsApp as soon as it ships.`,
+      o.adminNote?.trim() ? `\n*Note:* ${o.adminNote.trim()}` : '',
+      '',
+      `Thank you for trusting *Ayurveez Healthcare*.`,
+    ];
+  } else if (o.status === 'shipped') {
+    const trackingBits = [
+      o.courierName?.trim() ? `*Courier:* ${o.courierName.trim()}` : '',
+      o.trackingNumber?.trim() ? `*Tracking ID:* ${o.trackingNumber.trim()}` : '',
+      o.trackingUrl?.trim() ? `*Track Your Parcel:*\n${o.trackingUrl.trim()}` : '',
+    ].filter(Boolean);
+    lines = [
+      `Namaste ${patientLabel} ji,`,
+      '',
+      `Great news! Your prescribed medicine order from *${doctorLabel}* has been *shipped*.`,
+      o.bookingId ? `*Booking ID:* ${o.bookingId}` : '',
+      '',
+      trackingBits.length > 0
+        ? trackingBits.join('\n')
+        : `Your shipment is on the way. We will update courier details here if needed.`,
+      o.adminNote?.trim() ? `\n*Note:* ${o.adminNote.trim()}` : '',
+      '',
+      `Please message us once received.\n*Ayurveez Healthcare*`,
+    ];
+  } else if (o.status === 'delivered') {
+    lines = [
+      `Namaste ${patientLabel} ji,`,
+      '',
+      `Your medicine order from *${doctorLabel}* has been marked *delivered*.`,
+      o.bookingId ? `*Booking ID:* ${o.bookingId}` : '',
+      '',
+      `Please start your medicines as guided on your prescription for best results. Wishing you a smooth recovery!`,
+      o.adminNote?.trim() ? `\n*Note:* ${o.adminNote.trim()}` : '',
+      '',
+      `Warm regards,\n*Ayurveez Healthcare*`,
+    ];
+  } else if (o.status === 'cancelled') {
+    lines = [
+      `Namaste ${patientLabel} ji,`,
+      '',
+      `Your medicine order${o.bookingId ? ` (Booking ID: *${o.bookingId}*)` : ''} has been *cancelled*.`,
+      o.adminNote?.trim() ? `\n*Reason / Note:* ${o.adminNote.trim()}` : '',
+      '',
+      `If you would like to reorder or need assistance, please reply to this message.\n*Ayurveez Healthcare*`,
+    ];
+  } else {
+    lines = [
+      `Namaste ${patientLabel} ji,`,
+      '',
+      `We have received your prescribed medicine list from *${doctorLabel}* and are preparing your best discounted quote.`,
+      o.bookingId ? `*Booking ID:* ${o.bookingId}` : '',
+      '',
+      medLines.length > 0 ? '*Medicines Included:*' : '',
+      ...medLines,
+      '',
+      ...pricingBlock,
+      o.adminNote?.trim() ? `\n*Note:* ${o.adminNote.trim()}` : '',
+      '',
+      `Reply here to confirm your order.\n*Ayurveez Healthcare*`,
+    ];
+  }
+
+  const cleaned = lines.filter((line, i, arr) => {
+    if (line !== '') return true;
+    return i > 0 && arr[i - 1] !== '';
+  });
+  const encoded = encodeURIComponent(cleaned.join('\n'));
+  return digits.length === 10
+    ? `https://wa.me/91${digits}?text=${encoded}`
+    : `https://wa.me/?text=${encoded}`;
+}
+
+export function buildReportCheckedFollowUpWhatsAppUrl(input: {
+  appointment: Appointment;
+  doctorName: string;
+  doctorSlug?: string;
+  origin?: string;
+  note?: string;
+}): string {
+  const apt = input.appointment;
+  const digits = (apt.whatsappNumber || apt.patientMobile || '').replace(/\D/g, '').slice(-10);
+  const base = (
+    input.origin ||
+    (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '')
+  ).replace(/\/+$/, '');
+  const slug = (input.doctorSlug || apt.doctorSlug || '').trim();
+  const bookingUrl =
+    base && slug
+      ? `${base}/dr/${encodeURIComponent(slug)}?followUpOf=${encodeURIComponent(apt.appointmentId)}&mode=${encodeURIComponent(apt.consultationMode || 'online')}`
+      : '';
+  const lines = [
+    `Namaste ${apt.patientName?.trim() || 'Patient'} ji,`,
+    '',
+    `We have checked your uploaded investigation report(s) for booking *${apt.bookingId || apt.appointmentId}*.`,
+    `Please book a *follow-up consultation* with *${input.doctorName}* so we can review the findings in detail and adjust your treatment plan.`,
+    input.note?.trim() ? `\n*Doctor's Note:* ${input.note.trim()}` : '',
+    bookingUrl ? `\n*Book Follow-up Here:*\n${bookingUrl}` : '',
+    '',
+    `Warm regards,\n*${input.doctorName}*\nAyurveez Connect`,
+  ].filter((line, i, arr) => {
+    if (line !== '') return true;
+    return i > 0 && arr[i - 1] !== '';
+  });
+  const encoded = encodeURIComponent(lines.join('\n'));
+  return digits.length === 10
+    ? `https://wa.me/91${digits}?text=${encoded}`
+    : `https://wa.me/?text=${encoded}`;
+}
+
+export function parseAppointmentStartDate(dateIso?: string, slot?: string): Date | null {
+  if (!dateIso || !/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return null;
+  const rawSlot = (slot || '').trim();
+  if (!rawSlot) return new Date(`${dateIso}T00:00:00`);
+  const firstPart = rawSlot.split('-')[0].trim();
+  const match = firstPart.match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/i);
+  if (!match) return new Date(`${dateIso}T09:00:00`);
+  let hours = parseInt(match[1], 10);
+  const mins = parseInt(match[2], 10);
+  const ampm = (match[3] || '').toUpperCase();
+  if (ampm === 'PM' && hours < 12) hours += 12;
+  if (ampm === 'AM' && hours === 12) hours = 0;
+  const d = new Date(`${dateIso}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return null;
+  d.setHours(hours, mins, 0, 0);
+  return d;
+}
+
+export function canRescheduleAppointment(apt: Appointment, nowMs: number = Date.now()): boolean {
+  if (apt.status === 'done' || apt.status === 'cancelled') return false;
+  const start = parseAppointmentStartDate(apt.date, apt.slot);
+  if (!start) return false;
+  const threeHoursMs = 3 * 60 * 60 * 1000;
+  return start.getTime() - nowMs >= threeHoursMs;
+}
+
+export function getFreeFollowUpExpiryIso(
+  apt: Appointment,
+  rx?: Prescription | null
+): string {
+  const days =
+    rx?.followUpDays && rx.followUpDays > 0
+      ? rx.followUpDays
+      : rx?.followUpDuration
+        ? (() => {
+            const iso = computeFollowUpDateFromLabel(rx.followUpDuration, apt.date);
+            if (!iso) return 0;
+            const start = new Date(`${apt.date}T00:00:00`).getTime();
+            const end = new Date(`${iso}T00:00:00`).getTime();
+            return Number.isFinite(start) && Number.isFinite(end)
+              ? Math.max(0, Math.round((end - start) / 86400000))
+              : 0;
+          })()
+        : 0;
+  if (!days || !apt.date) return '';
+  const start = new Date(`${apt.date}T00:00:00`);
+  if (Number.isNaN(start.getTime())) return '';
+  start.setDate(start.getDate() + days);
+  return toIsoDate(start.getFullYear(), start.getMonth(), start.getDate());
+}
+
+export function isEligibleForFreeFollowUp(
+  apt: Appointment,
+  rx?: Prescription | null,
+  nowMs: number = Date.now()
+): boolean {
+  if (apt.status !== 'done') return false;
+  if (apt.isFreeFollowUp) return false;
+  const expiryIso = getFreeFollowUpExpiryIso(apt, rx);
+  if (!expiryIso) return false;
+  const expiryEnd = new Date(`${expiryIso}T23:59:59`).getTime();
+  return Number.isFinite(expiryEnd) && nowMs <= expiryEnd;
+}
+
+export function isSafeHttpsUrl(raw?: string | null): boolean {
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function buildDoctorPrescriptionLink(input: {
+  origin?: string;
+  prescriptionId?: string;
+  doctorSlug?: string;
+  bookingId?: string;
+}): string {
+  const base = (
+    input.origin ||
+    (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '')
+  ).replace(/\/+$/, '');
+  const rxId = (input.prescriptionId || '').trim();
+  const slug = (input.doctorSlug || '').trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
+  const bookingId = (input.bookingId || '').trim();
+  if (!rxId) return base ? (slug ? `${base}/dr/${slug}` : base) : '';
+  if (slug) {
+    const params = new URLSearchParams();
+    if (bookingId) params.set('booking', bookingId);
+    params.set('rx', rxId);
+    return `${base}/dr/${slug}?${params.toString()}`;
+  }
+  return `${base}/rx/${encodeURIComponent(rxId)}`;
+}
+
+export const FOLLOW_UP_DURATION_OPTIONS: { value: string; label: string; days: number | null }[] = [
+  { value: '', label: 'No follow-up', days: null },
+  { value: '3 days', label: '3 days', days: 3 },
+  { value: '5 days', label: '5 days', days: 5 },
+  { value: '7 days', label: '7 days (1 week)', days: 7 },
+  { value: '10 days', label: '10 days', days: 10 },
+  { value: '14 days', label: '14 days (2 weeks)', days: 14 },
+  { value: '21 days', label: '21 days (3 weeks)', days: 21 },
+  { value: '1 month', label: '1 month', days: 30 },
+  { value: '2 months', label: '2 months', days: 60 },
+  { value: '3 months', label: '3 months', days: 90 },
+  { value: '6 months', label: '6 months', days: 180 },
+];
+
+export function computeFollowUpDateFromLabel(durationLabel?: string, baseDateIso?: string): string {
+  const raw = (durationLabel || '').trim().toLowerCase();
+  if (!raw) return '';
+  let days = 0;
+  const numMatch = raw.match(/(\d+)/);
+  const n = numMatch ? Math.max(1, parseInt(numMatch[1], 10)) : 1;
+  if (raw.includes('day')) days = n;
+  else if (raw.includes('week')) days = n * 7;
+  else if (raw.includes('month')) days = n * 30;
+  else if (raw.includes('year')) days = n * 365;
+  if (!days || days > 730) return '';
+  const start = baseDateIso ? new Date(`${baseDateIso}T00:00:00`) : new Date();
+  if (Number.isNaN(start.getTime())) return '';
+  start.setDate(start.getDate() + days);
+  return toIsoDate(start.getFullYear(), start.getMonth(), start.getDate());
+}
 
 export function buildPatientMedicationWhatsAppUrl(input: {
   patientPhone?: string;
   patientName?: string;
   doctorName?: string;
+  doctorWhatsapp?: string;
+  medicineFulfillmentMode?: MedicineFulfillmentMode;
   clinicName?: string;
+  bookingId?: string;
+  prescriptionId?: string;
+  prescriptionUrl?: string;
+  healthReportUrl?: string;
   diagnosis?: string;
+  investigations?: string[];
   medicines: {
     medicineName: string;
     dosage?: string;
@@ -1290,37 +1731,131 @@ export function buildPatientMedicationWhatsAppUrl(input: {
     timing?: string;
   }[];
   followUpDuration?: string;
+  followUpDate?: string;
   note?: string;
 }): string {
   const digits = (input.patientPhone || '').replace(/\D/g, '').slice(-10);
-  const medLines = input.medicines
-    .filter((m) => m.medicineName?.trim())
-    .map((m, idx) => {
-      const parts = [
-        `${idx + 1}. *${m.medicineName.trim()}*`,
-        m.dosage ? `Dose: ${m.dosage}` : '',
-        m.anupana ? `Anupana: ${m.anupana}` : '',
-        m.timing ? `Timing: ${m.timing}` : '',
-      ].filter(Boolean);
-      return parts.join(' | ');
-    });
+  const docDigits = (input.doctorWhatsapp || '').replace(/\D/g, '').slice(-10);
+  const isSelfManaged = input.medicineFulfillmentMode === 'self' && docDigits.length === 10;
+
+  const cleanMeds = input.medicines.filter((m) => m.medicineName?.trim());
+  const medLines = cleanMeds.map((m, idx) => {
+    const parts = [
+      `${idx + 1}. *${m.medicineName.trim()}*`,
+      m.dosage ? `Dose: ${m.dosage}` : '',
+      m.anupana ? `Anupana: ${m.anupana}` : '',
+      m.timing ? `Timing: ${m.timing}` : '',
+    ].filter(Boolean);
+    return parts.join(' | ');
+  });
+
+  const cleanInvestigations = (input.investigations || [])
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+  const orderUrl = buildAdminMedicineOrderWhatsAppUrl({
+    patientName: input.patientName,
+    patientPhone: input.patientPhone,
+    doctorName: input.doctorName,
+    doctorWhatsapp: docDigits,
+    fulfillmentMode: isSelfManaged ? 'self' : 'ayurveez',
+    bookingId: input.bookingId,
+    diagnosis: input.diagnosis,
+    medicines: cleanMeds,
+  });
+
+  const resolvedHealthReportUrl =
+    cleanInvestigations.length > 0
+      ? input.healthReportUrl?.trim() ||
+        buildHealthReportUploadUrl({ bookingId: input.bookingId })
+      : '';
+
+  const resolvedFollowUpDate =
+    input.followUpDate?.trim() ||
+    (input.followUpDuration?.trim() ? computeFollowUpDateFromLabel(input.followUpDuration) : '');
+  const followUpText = input.followUpDuration?.trim()
+    ? `${input.followUpDuration.trim()}${resolvedFollowUpDate ? ` (${formatDisplayDate(resolvedFollowUpDate)})` : ''}`
+    : resolvedFollowUpDate
+      ? formatDisplayDate(resolvedFollowUpDate)
+      : '';
 
   const lines = [
     `Namaste ${input.patientName?.trim() || 'Patient'} ji,`,
     '',
-    `Here are your consultation details${input.doctorName ? ` from *${input.doctorName}*` : ''}${input.clinicName ? ` (${input.clinicName})` : ''}:`,
+    `Thank you for consulting *${input.doctorName || 'your Ayurvedic Doctor'}*${input.clinicName ? ` (${input.clinicName})` : ''}.`,
+    `Your personalized Ayurvedic recovery plan is ready — starting your medicines on time helps your body respond faster before symptoms deepen.`,
+    input.bookingId?.trim() ? `*Booking ID:* ${input.bookingId.trim()}` : '',
     input.diagnosis?.trim() ? `*Diagnosis:* ${input.diagnosis.trim()}` : '',
     '',
-    medLines.length > 0 ? '*Prescribed Medications:*' : '',
-    ...medLines,
-    input.followUpDuration?.trim()
-      ? `\n*Re-consultation / Follow-up:* After ${input.followUpDuration.trim()}`
+    input.prescriptionUrl?.trim()
+      ? `*📄 Official Prescription Pad:*\n${input.prescriptionUrl.trim()}`
       : '',
-    input.note?.trim() ? `\n*Doctor Note:* ${input.note.trim()}` : '',
     '',
-    `To order these prescribed medicines at a discounted price, visit:\n${AYURVEEZ_MEDICATIONS_STORE_URL}`,
+    medLines.length > 0 ? '*🌿 Prescribed Medicines (Begin Today):*' : '',
+    ...medLines,
     '',
-    `Wishing you speedy recovery,\n*${input.doctorName || 'Ayurveez Connect'}*`,
+    cleanInvestigations.length > 0 ? '*🧪 Suggested Investigations:*' : '',
+    ...cleanInvestigations.map((inv, idx) => `${idx + 1}. ${inv}`),
+    resolvedHealthReportUrl
+      ? `\n*📤 Upload Investigation Report(s) (Up to 3 Google Drive Links):*\n${resolvedHealthReportUrl}`
+      : '',
+    '',
+    isSelfManaged
+      ? `*🛒 Order Prescribed Medicines Directly from ${input.doctorName || 'Doctor'} (+91 ${docDigits}):*`
+      : `*🛒 Order Genuine Medicines on WhatsApp (+91 ${AYURVEEZ_ADMIN_ORDER_WHATSAPP}):*`,
+    isSelfManaged
+      ? `Tap below to message Dr. ${input.doctorName?.replace(/^Dr\.?\s*/i, '').trim() || 'Clinic'} on WhatsApp to order your medicines and confirm delivery/pickup:`
+      : `Tap below to message our medicine desk with your prescription and get the best discounted price:`,
+    orderUrl,
+    followUpText
+      ? `\n*📅 Recommended Follow-up:* ${followUpText}\nTimely review lets us fine-tune your dosage as your doshas rebalance and lock in lasting relief.`
+      : '',
+    input.note?.trim() ? `\n*📝 Doctor's Note:* ${input.note.trim()}` : '',
+    '',
+    `Wishing you a swift and lasting recovery,\n*${input.doctorName || 'Ayurveez Connect'}*`,
+  ].filter((line, i, arr) => {
+    if (line !== '') return true;
+    return i > 0 && arr[i - 1] !== '';
+  });
+
+  const encoded = encodeURIComponent(lines.join('\n'));
+  return digits.length === 10
+    ? `https://wa.me/91${digits}?text=${encoded}`
+    : `https://wa.me/?text=${encoded}`;
+}
+
+export function buildFollowUpReminderWhatsAppUrl(input: {
+  appointment: Appointment;
+  doctorName: string;
+  doctorPhone?: string;
+  followUpDate?: string;
+}): string {
+  const apt = input.appointment;
+  const digits = (apt.whatsappNumber || apt.patientMobile || '')
+    .replace(/\D/g, '')
+    .slice(-10);
+  const docPhone = (input.doctorPhone || '').trim();
+  const orderUrl = buildAdminMedicineOrderWhatsAppUrl({
+    patientName: apt.patientName,
+    patientPhone: digits,
+    doctorName: input.doctorName,
+    bookingId: apt.bookingId || apt.appointmentId,
+    medicines: [],
+  });
+  const lines = [
+    `Namaste ${apt.patientName?.trim() || 'Patient'} ji,`,
+    '',
+    `We hope you are feeling better after your consultation with *${input.doctorName}*!`,
+    input.followUpDate
+      ? `This is a gentle reminder for your *follow-up review on ${formatDisplayDate(input.followUpDate)}*.`
+      : `This is a gentle reminder to book your *follow-up review* so we can track your recovery and adjust your medicines on time.`,
+    apt.bookingId ? `*Previous Booking ID:* ${apt.bookingId}` : '',
+    '',
+    `Consistency matters in Ayurveda — continuing your medicines and completing your review ensures your root cause heals completely.`,
+    `*Order Refill Medicines (WhatsApp +91 ${AYURVEEZ_ADMIN_ORDER_WHATSAPP}):* ${orderUrl}`,
+    docPhone ? `*Clinic Contact:* ${docPhone}` : '',
+    '',
+    `Warm regards,\n*${input.doctorName}*\nAyurveez Connect`,
   ].filter((line, i, arr) => {
     if (line !== '') return true;
     return i > 0 && arr[i - 1] !== '';
