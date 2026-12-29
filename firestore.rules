@@ -445,7 +445,7 @@ service cloud.firestore {
           'platformFeePct', 'upiId', 'accountName', 'bankName', 'accountNumber', 'ifscCode',
           'businessName', 'businessSlug', 'websiteUrl', 'supportEmail', 'adminWhatsappNumber',
           'gatewayBaseUrl', 'verificationMode',
-          'websiteName', 'websiteTitle', 'websiteLogoUrl', 'heroEyebrow', 'heroHeadline', 'heroTaglineHi',
+          'websiteName', 'websiteTitle', 'websiteLogoUrl', 'websiteTheme', 'heroEyebrow', 'heroHeadline', 'heroTaglineHi',
           'heroDescription', 'heroImageUrl', 'aboutEyebrow', 'aboutTitle',
           'aboutParagraph1', 'aboutParagraph2', 'contactPhone', 'contactAddress',
           'contactHours', 'footerTagline', 'socialLinks',
@@ -467,6 +467,7 @@ service cloud.firestore {
         isOptString(data, 'websiteName', 80) &&
         isOptString(data, 'websiteTitle', 140) &&
         isOptString(data, 'websiteLogoUrl', 250000) &&
+        (!('websiteTheme' in data) || data.websiteTheme in ['forest', 'sandalwood', 'tulsi', 'lotus', 'neem']) &&
         isOptString(data, 'heroEyebrow', 80) &&
         isOptString(data, 'heroHeadline', 140) &&
         isOptString(data, 'heroTaglineHi', 140) &&
@@ -526,6 +527,7 @@ service cloud.firestore {
           'patientAge', 'patientHeightCm', 'patientWeightKg', 'patientBmi', 'patientGender',
           'visitType', 'symptomDuration',
           'symptoms', 'medicalHistory', 'driveRecordsUrl',
+          'clinicalImageDataUrl', 'clinicalImageName', 'clinicalImageUploadedAt', 'clinicalImageExpiresAt',
           'prescribedInvestigations', 'investigationReportUrls', 'investigationReportsUploadedAt',
           'isFreeFollowUp', 'followUpOfAppointmentId', 'rescheduledFrom',
           'consentGiven', 'date', 'slot', 'status', 'consultationLink',
@@ -565,6 +567,10 @@ service cloud.firestore {
         data.symptoms is string && data.symptoms.size() >= 2 && data.symptoms.size() <= 1000 &&
         isOptString(data, 'medicalHistory', 1000) &&
         (!('driveRecordsUrl' in data) || (data.driveRecordsUrl is string && data.driveRecordsUrl.size() <= 500 && (data.driveRecordsUrl == '' || data.driveRecordsUrl.matches('^https://.*')))) &&
+        (!('clinicalImageDataUrl' in data) || (data.clinicalImageDataUrl is string && data.clinicalImageDataUrl.size() <= 350000 && (data.clinicalImageDataUrl == '' || data.clinicalImageDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')))) &&
+        isOptString(data, 'clinicalImageName', 160) &&
+        (!('clinicalImageUploadedAt' in data) || data.clinicalImageUploadedAt is timestamp) &&
+        (!('clinicalImageExpiresAt' in data) || data.clinicalImageExpiresAt is timestamp) &&
         (!('prescribedInvestigations' in data) || (data.prescribedInvestigations is list && data.prescribedInvestigations.size() <= 20 && (data.prescribedInvestigations.size() == 0 || data.prescribedInvestigations[0] is string))) &&
         (!('investigationReportUrls' in data) || (data.investigationReportUrls is list && data.investigationReportUrls.size() <= 3 && (data.investigationReportUrls.size() == 0 || (data.investigationReportUrls[0] is string && data.investigationReportUrls[0].matches('^https://.*'))))) &&
         (!('investigationReportsUploadedAt' in data) || data.investigationReportsUploadedAt is timestamp) &&
@@ -1510,6 +1516,21 @@ service cloud.firestore {
                     incoming().diff(existing()).affectedKeys().hasOnly([
                       'investigationReportUrls', 'investigationReportsUploadedAt', 'updatedAt'
                     ])
+                  ) ||
+                  (
+                    (existing().doctorId == request.auth.uid && isApprovedDoctor(request.auth.uid)) &&
+                    incoming().diff(existing()).affectedKeys().hasOnly([
+                      'clinicalImageDataUrl', 'clinicalImageName', 'updatedAt'
+                    ]) &&
+                    incoming().get('clinicalImageDataUrl', '') == ''
+                  ) ||
+                  (
+                    existing().patientId == request.auth.uid &&
+                    isNotBlocked(request.auth.uid) &&
+                    incoming().diff(existing()).affectedKeys().hasOnly([
+                      'clinicalImageDataUrl', 'clinicalImageName', 'updatedAt'
+                    ]) &&
+                    incoming().get('clinicalImageDataUrl', '') == ''
                   )
                 )
               ) ||

@@ -14,7 +14,7 @@ export interface ApiResponse extends ServerResponse {
   send?: (body: unknown) => ApiResponse | void;
 }
 
-const MAX_RAW_BODY_BYTES = 2 * 1024 * 1024; // 2 MB
+const MAX_RAW_BODY_BYTES = 6 * 1024 * 1024; // 6 MB
 
 export function getHeader(req: ApiRequest, name: string): string {
   const raw = req.headers[name.toLowerCase()];
@@ -69,7 +69,7 @@ export async function readRawBody(req: ApiRequest): Promise<Buffer> {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
     if (total > MAX_RAW_BODY_BYTES) {
-      throw new Error('Request body exceeds maximum allowed size (2 MB).');
+      throw new Error('Request body exceeds maximum allowed size (6 MB).');
     }
     chunks.push(buf);
   }

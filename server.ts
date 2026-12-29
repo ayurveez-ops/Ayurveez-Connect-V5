@@ -17,6 +17,7 @@ import {
   handleYoupiWebhook,
 } from './server/lib/handlers.ts';
 import {
+  handleGeminiAnalyzeImage,
   handleGeminiDiagnosticInterview,
   handleGeminiMedical,
   handleGeminiShlokaSearch,
@@ -42,7 +43,7 @@ async function startServer() {
   // Capture exact raw bytes for YouPI webhook HMAC verification before JSON parsing
   app.use(
     express.json({
-      limit: '2mb',
+      limit: '6mb',
       verify: (req, _res, buf) => {
         if ((req as express.Request).originalUrl?.startsWith('/api/youpi/webhook')) {
           (req as ApiRequest).rawBody = Buffer.from(buf);
@@ -74,6 +75,7 @@ async function startServer() {
   app.post('/api/gemini/medical', mount(handleGeminiMedical));
   app.post('/api/gemini/shloka-search', mount(handleGeminiShlokaSearch));
   app.post('/api/gemini/diagnostic-interview', mount(handleGeminiDiagnosticInterview));
+  app.post('/api/gemini/analyze-image', mount(handleGeminiAnalyzeImage));
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

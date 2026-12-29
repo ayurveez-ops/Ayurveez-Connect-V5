@@ -31,6 +31,8 @@ import {
   type MedicosInitialSnapshot,
   type MedicosPrescriptionActionPayload,
 } from './RaviAssistantView';
+import { clearExpiredClinicalImage } from '../lib/firestoreService';
+import { isClinicalImageExpired } from '../lib/imageUtils';
 import { PrescriptionPadView } from './PrescriptionPadView';
 import { PrescriptionPrintModal } from './PrescriptionPrintModal';
 
@@ -286,6 +288,23 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [showPastVisits, setShowPastVisits] = useState(false);
   const [printRx, setPrintRx] = useState<Prescription | null>(null);
+
+  useEffect(() => {
+    if (
+      appointment.clinicalImageDataUrl &&
+      isClinicalImageExpired(
+        appointment.clinicalImageExpiresAt,
+        appointment.clinicalImageUploadedAt
+      )
+    ) {
+      void clearExpiredClinicalImage(appointment.appointmentId);
+    }
+  }, [
+    appointment.appointmentId,
+    appointment.clinicalImageDataUrl,
+    appointment.clinicalImageExpiresAt,
+    appointment.clinicalImageUploadedAt,
+  ]);
 
   const previousVisits = pastVisits.filter(
     (v) => v.appointmentId !== appointment.appointmentId
@@ -898,6 +917,17 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
             heightCm: appointment.patientHeightCm,
             bmi: appointment.patientBmi,
             driveRecordsUrl: appointment.driveRecordsUrl,
+            clinicalImageDataUrl:
+              appointment.clinicalImageDataUrl &&
+              !isClinicalImageExpired(
+                appointment.clinicalImageExpiresAt,
+                appointment.clinicalImageUploadedAt
+              )
+                ? appointment.clinicalImageDataUrl
+                : undefined,
+            clinicalImageName: appointment.clinicalImageName,
+            clinicalImageUploadedAt: appointment.clinicalImageUploadedAt,
+            clinicalImageExpiresAt: appointment.clinicalImageExpiresAt,
           }}
           initialSnapshot={initialSnapshot}
           doctorInfo={doctorInfo}

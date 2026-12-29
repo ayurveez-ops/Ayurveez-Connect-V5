@@ -78,3 +78,182 @@
     display: none !important;
   }
 }
+
+/* =========================================================================
+   Global Website Color Themes (controlled by Admin Settings -> Color Theme)
+   Classic Ayurveda ('forest') keeps original tokens untouched.
+   ========================================================================= */
+@media screen {
+  html[data-theme="sandalwood"] {
+    --th-primary-dark: #4b1c11;
+    --th-primary: #6e2c1b;
+    --th-primary-hover: #843823;
+    --th-primary-soft: #9f4931;
+    --th-tint: #f6e7df;
+    --th-surface: #fcf6f0;
+    --th-card: #fffdfb;
+    --th-muted: #f3e6da;
+    --th-border: #e5d2c1;
+    --th-ink: #341810;
+    --th-ink-muted: #6c4d42;
+    --th-accent: #c88d3b;
+    --th-accent-light: #e2b46d;
+    --th-accent-dark: #8f5c1a;
+    --th-accent-soft: #f9eedb;
+  }
+
+  html[data-theme="tulsi"] {
+    --th-primary-dark: #0a333e;
+    --th-primary: #0f4c5c;
+    --th-primary-hover: #166275;
+    --th-primary-soft: #1f7b92;
+    --th-tint: #dff0f3;
+    --th-surface: #f2f8f9;
+    --th-card: #fafdfe;
+    --th-muted: #e3eff1;
+    --th-border: #c5dde2;
+    --th-ink: #0f2c34;
+    --th-ink-muted: #456871;
+    --th-accent: #c9963a;
+    --th-accent-light: #e2be71;
+    --th-accent-dark: #93691c;
+    --th-accent-soft: #f8eed9;
+  }
+
+  html[data-theme="lotus"] {
+    --th-primary-dark: #17203b;
+    --th-primary: #232f54;
+    --th-primary-hover: #304070;
+    --th-primary-soft: #3d518c;
+    --th-tint: #e4e8f5;
+    --th-surface: #f6f7fb;
+    --th-card: #fcfcff;
+    --th-muted: #e9ecf5;
+    --th-border: #cfd5e8;
+    --th-ink: #1a2138;
+    --th-ink-muted: #4c5574;
+    --th-accent: #c99b3b;
+    --th-accent-light: #e3c173;
+    --th-accent-dark: #916a18;
+    --th-accent-soft: #f8f0da;
+  }
+
+  html[data-theme="neem"] {
+    --th-primary-dark: #243215;
+    --th-primary: #364a21;
+    --th-primary-hover: #455d2b;
+    --th-primary-soft: #587537;
+    --th-tint: #e6eddb;
+    --th-surface: #f7f8f1;
+    --th-card: #fcfdf9;
+    --th-muted: #ecefdc;
+    --th-border: #d5dcc0;
+    --th-ink: #222c17;
+    --th-ink-muted: #556143;
+    --th-accent: #bc7c37;
+    --th-accent-light: #dca464;
+    --th-accent-dark: #8a551c;
+    --th-accent-soft: #f6e9d7;
+  }
+
+  html[data-theme]:not([data-theme="forest"]) {
+    background-color: var(--th-surface) !important;
+    color: var(--th-ink) !important;
+  }
+  html[data-theme]:not([data-theme="forest"]) body {
+    background-color: var(--th-surface) !important;
+    color: var(--th-ink) !important;
+  }
+
+  /* Primary dark surfaces */
+  html[data-theme]:not([data-theme="forest"]) .bg-\[\#09261E\],
+  html[data-theme]:not([data-theme="forest"]) .bg-\[\#09261E\]\/60,
+  html[data-theme]:not([data-theme="forest"]) .bg-\[\#09261E\]\/65 {
+    background-color: var(--th-primary-dark) !important;
+  }
+  html[data-theme]:not([data-theme="forest"]) .bg-\[\#0D3B2E\] {
+    background-color: var(--th-primary) !important;
+  }
+  html[data-theme]:not([data-theme="forest"]) .bg-\[\#134E3C\],
+  html[data-theme]:not([data-theme="forest"]) .hover\:bg-\[\#134E3C\]:hover {
+    background-color: var(--th-primary-hover) !important;
+  }
+  html[data-theme]:not([data-theme="forest"]) .bg-\[\#1B6650\],
+  html[data-theme]:not([data-theme="forest"]) .hover\:bg-\[\#1B6650\]:hover {
+    background-color: var(--th-primary-soft) !important;
+  }
+  html[data-theme]:not([data-theme="forest"]) .hover\:bg-\[\#0D3B2E\]:hover {
+    background-color: var(--th-primary) !important;
+  }
+
+  /* Light backgrounds & cards */
+  html[data-theme]:not([data-theme="forest"]) .bg-\[\#FAF6EE\] {
+    background-color: var(--th-surface) !important;
+  }
+  html[data-theme]:not([data-theme="forest"]) .bg-\[\#FDFBF6\] {
+    background-color: var(--th-card) !important;
+  }
+  html[data-theme]:not([data-theme="forest"]) .bg-\[\#F2EBD9\],
+  html[data-theme]:not([data-theme="forest"]) .hover\:bg-\[\#F2EBD9\]:hover {
+    background-color: var(--th-muted) !important;
+  }
+  html[data-theme]:not([data-theme="forest"]) .bg-\[\#E3EFEA\],
+  html[data-theme]:not([data-theme="forest"]) .hover\:bg-\[\#E3EFEA\]:hover,
+  html[data-theme]:not([data-theme="forest"]) .bg-\[\#D5E6DE\],
+  html[data-theme]:not([data-theme="forest"]) .hover\:bg-\[\#D5E6DE\]:hover {
+    background-color: var(--th-tint) !important;
+  }
+
+  /* Accent / gold highlights */
+  html[data-theme]:not([data-theme="forest"]) .bg-\[\#C49A3B\] {
+    background-color: var(--th-accent) !important;
+  }
+  html[data-theme]:not([data-theme="forest"]) .bg-\[\#FDF4DF\],
+  html[data-theme]:not([data-theme="forest"]) .bg-\[\#F6ECD1\] {
+    background-color: var(--th-accent-soft) !important;
+  }
+  html[data-theme]:not([data-theme="forest"]) .text-\[\#D8B45F\] {
+    color: var(--th-accent-light) !important;
+  }
+  html[data-theme]:not([data-theme="forest"]) .text-\[\#C49A3B\] {
+    color: var(--th-accent) !important;
+  }
+  html[data-theme]:not([data-theme="forest"]) .text-\[\#9E7420\] {
+    color: var(--th-accent-dark) !important;
+  }
+
+  /* Text colors */
+  html[data-theme]:not([data-theme="forest"]) .text-\[\#0D3B2E\],
+  html[data-theme]:not([data-theme="forest"]) .text-\[\#102A22\] {
+    color: var(--th-primary) !important;
+  }
+  html[data-theme]:not([data-theme="forest"]) .text-\[\#1B6650\],
+  html[data-theme]:not([data-theme="forest"]) .text-\[\#134E3C\] {
+    color: var(--th-primary-soft) !important;
+  }
+  html[data-theme]:not([data-theme="forest"]) .text-\[\#4A645B\],
+  html[data-theme]:not([data-theme="forest"]) .text-\[\#5A736A\],
+  html[data-theme]:not([data-theme="forest"]) .text-\[\#355248\] {
+    color: var(--th-ink-muted) !important;
+  }
+  html[data-theme]:not([data-theme="forest"]) .text-\[\#FAF6EE\] {
+    color: var(--th-surface) !important;
+  }
+
+  /* Borders */
+  html[data-theme]:not([data-theme="forest"]) .border-\[\#E4D9BE\],
+  html[data-theme]:not([data-theme="forest"]) .border-\[\#D8CEB3\],
+  html[data-theme]:not([data-theme="forest"]) .border-\[\#ECE6D8\] {
+    border-color: var(--th-border) !important;
+  }
+  html[data-theme]:not([data-theme="forest"]) .border-\[\#0D3B2E\] {
+    border-color: var(--th-primary) !important;
+  }
+  html[data-theme]:not([data-theme="forest"]) .border-\[\#C49A3B\] {
+    border-color: var(--th-accent) !important;
+  }
+  html[data-theme]:not([data-theme="forest"]) .divide-\[\#E4D9BE\] > :not(:last-child) {
+    border-color: var(--th-border) !important;
+  }
+}
+

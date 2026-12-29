@@ -15,6 +15,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { CLINICAL_DISEASE_PRESETS } from '../data/clinicalDiseasePresets';
 import {
   AMOUNT_LOCK_HOURS,
   AYURVEEZ_PAY_CONFIG,
@@ -58,6 +59,7 @@ import {
   type SlipPaymentMode,
   type SocialLinkItem,
   type SocialPlatform,
+  type WebsiteThemeId,
   type TeamAccessRecord,
   type TeamMember,
   type TeamPayment,
@@ -940,6 +942,7 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
     websiteName: AYURVEEZ_PAY_CONFIG.businessName,
     websiteTitle: 'Ayurveez Connect — Ayurvedic care, from home.',
     websiteLogoUrl: '',
+    websiteTheme: 'forest',
     heroEyebrow: 'Ayurveez Teleconsultation',
     heroHeadline: 'Ayurvedic care, from home.',
     heroTaglineHi: 'आयुर्वेदिक उपचार, अब आपके घर से।',
@@ -963,9 +966,17 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
     const snap = await getDoc(doc(db, 'settings', 'platform'));
     if (!snap.exists()) return defaults;
     const data = snap.data() as Partial<PlatformSettings>;
+    const validTheme: WebsiteThemeId =
+      data.websiteTheme === 'sandalwood' ||
+      data.websiteTheme === 'tulsi' ||
+      data.websiteTheme === 'lotus' ||
+      data.websiteTheme === 'neem'
+        ? data.websiteTheme
+        : 'forest';
     return {
       ...defaults,
       ...data,
+      websiteTheme: validTheme,
       businessSlug: AYURVEEZ_PAY_CONFIG.businessSlug,
       verificationMode: 'manual_bank',
       platformFeePct:
@@ -1052,6 +1063,13 @@ export async function adminUpdatePlatformSettings(
       websiteName: (merged.websiteName ?? AYURVEEZ_PAY_CONFIG.businessName).trim().slice(0, 80),
       websiteTitle: (merged.websiteTitle ?? '').trim().slice(0, 140),
       websiteLogoUrl: cleanLogo,
+      websiteTheme:
+        merged.websiteTheme === 'sandalwood' ||
+        merged.websiteTheme === 'tulsi' ||
+        merged.websiteTheme === 'lotus' ||
+        merged.websiteTheme === 'neem'
+          ? merged.websiteTheme
+          : 'forest',
       heroEyebrow: (merged.heroEyebrow ?? '').trim().slice(0, 80),
       heroHeadline: (merged.heroHeadline ?? '').trim().slice(0, 140),
       heroTaglineHi: (merged.heroTaglineHi ?? '').trim().slice(0, 140),
@@ -1632,6 +1650,8 @@ export interface BookAppointmentInput {
   symptoms: string;
   medicalHistory: string;
   driveRecordsUrl?: string;
+  clinicalImageDataUrl?: string;
+  clinicalImageName?: string;
   date: string;
   slot: string;
   consentGiven: boolean;
@@ -1799,6 +1819,20 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
           medicalHistory: input.medicalHistory.trim().slice(0, 1000),
           ...(input.driveRecordsUrl?.trim() && /^https:\/\//i.test(input.driveRecordsUrl.trim())
             ? { driveRecordsUrl: input.driveRecordsUrl.trim().slice(0, 500) }
+            : {}),
+          ...(input.clinicalImageDataUrl?.trim() &&
+          /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(input.clinicalImageDataUrl.trim()) &&
+          input.clinicalImageDataUrl.trim().length <= 350000
+            ? {
+                clinicalImageDataUrl: input.clinicalImageDataUrl.trim(),
+                clinicalImageName: (input.clinicalImageName || 'clinical-photo.jpg')
+                  .trim()
+                  .slice(0, 160),
+                clinicalImageUploadedAt: now,
+                clinicalImageExpiresAt: Timestamp.fromMillis(
+                  nowMs + 90 * 24 * 60 * 60 * 1000
+                ),
+              }
             : {}),
           consentGiven: true,
           date: input.date,
@@ -2232,7 +2266,6 @@ export async function createDemoAppointmentForDoctor(
   doctor: DoctorPublic,
   doctorEmail: string
 ): Promise<Appointment> {
-  const { CLINICAL_DISEASE_PRESETS } = await import('../data/clinicalDiseasePresets');
   const randomPreset =
     CLINICAL_DISEASE_PRESETS[Math.floor(Math.random() * CLINICAL_DISEASE_PRESETS.length)];
 
@@ -3549,6 +3582,8 @@ export interface FreeFollowUpBookingInput {
   symptomDuration?: string;
   symptoms: string;
   medicalHistory?: string;
+  clinicalImageDataUrl?: string;
+  clinicalImageName?: string;
   date: string;
   slot: string;
 }
@@ -3620,6 +3655,20 @@ export async function bookFreeFollowUpAppointment(
         symptomDuration: (input.symptomDuration || '').trim().slice(0, 120),
         symptoms: (input.symptoms.trim().length >= 2 ? input.symptoms.trim() : fallbackSymptoms).slice(0, 1000),
         medicalHistory: (input.medicalHistory || '').trim().slice(0, 1000),
+        ...(input.clinicalImageDataUrl?.trim() &&
+        /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(input.clinicalImageDataUrl.trim()) &&
+        input.clinicalImageDataUrl.trim().length <= 350000
+          ? {
+              clinicalImageDataUrl: input.clinicalImageDataUrl.trim(),
+              clinicalImageName: (input.clinicalImageName || 'clinical-photo.jpg')
+                .trim()
+                .slice(0, 160),
+              clinicalImageUploadedAt: now,
+              clinicalImageExpiresAt: Timestamp.fromMillis(
+                Date.now() + 90 * 24 * 60 * 60 * 1000
+              ),
+            }
+          : {}),
         consentGiven: true,
         date: input.date,
         slot: input.slot.trim().slice(0, 30),
@@ -3652,6 +3701,23 @@ export async function bookFreeFollowUpAppointment(
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+/**
+ * Clears an expired (> 90 days) clinical image payload from an appointment document
+ * to protect patient privacy and free up Firestore storage.
+ */
+export async function clearExpiredClinicalImage(appointmentId: string): Promise<void> {
+  if (!auth.currentUser || !appointmentId) return;
+  try {
+    await updateDoc(doc(db, 'appointments', appointmentId), {
+      clinicalImageDataUrl: '',
+      clinicalImageName: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal: UI still hides expired images automatically
   }
 }
 

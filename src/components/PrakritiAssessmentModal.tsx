@@ -18,6 +18,9 @@ interface PrakritiAssessmentModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSave: (result: PrakritiAssessmentResult) => void;
+  existingPrakriti?: string;
+  existingAgni?: string;
+  existingKostha?: string;
   isDark?: boolean;
 }
 
@@ -25,10 +28,16 @@ type DoshaChoice = '' | 'vata' | 'pitta' | 'kapha';
 type AgniChoice = '' | 'Vishamagni' | 'Tikshnagni' | 'Mandagni' | 'Samagni';
 type KosthaChoice = '' | 'Krura Kostha' | 'Mridu Kostha' | 'Madhyama Kostha';
 
+const AGNI_VALUES: AgniChoice[] = ['Vishamagni', 'Tikshnagni', 'Mandagni', 'Samagni'];
+const KOSTHA_VALUES: KosthaChoice[] = ['Krura Kostha', 'Mridu Kostha', 'Madhyama Kostha'];
+
 export const PrakritiAssessmentModal: React.FC<PrakritiAssessmentModalProps> = ({
   isOpen,
   onClose,
   onSave,
+  existingPrakriti = '',
+  existingAgni = '',
+  existingKostha = '',
 }) => {
   const [qBodyFrame, setQBodyFrame] = useState<DoshaChoice>('');
   const [qSkinHair, setQSkinHair] = useState<DoshaChoice>('');
@@ -41,12 +50,20 @@ export const PrakritiAssessmentModal: React.FC<PrakritiAssessmentModalProps> = (
 
   useEffect(() => {
     if (!isOpen) return;
+    const validAgni = AGNI_VALUES.includes(existingAgni as AgniChoice)
+      ? (existingAgni as AgniChoice)
+      : '';
+    const validKostha = KOSTHA_VALUES.includes(existingKostha as KosthaChoice)
+      ? (existingKostha as KosthaChoice)
+      : '';
+    setSelectedAgni(validAgni);
+    setSelectedKostha(validKostha);
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, existingAgni, existingKostha]);
 
   if (!isOpen) return null;
 
@@ -61,14 +78,17 @@ export const PrakritiAssessmentModal: React.FC<PrakritiAssessmentModalProps> = (
       scores[val]++;
     });
 
+    const trimmedExistingPrakriti = existingPrakriti.trim();
     if (answeredCount === 0) {
       return {
-        prakriti: '',
+        prakriti: trimmedExistingPrakriti,
         dominantDoshas: [],
         agni: selectedAgni,
         kostha: selectedKostha,
         scores,
-        summary: 'Answer the questions below to auto-assess Prakriti, Agni & Kostha.',
+        summary: trimmedExistingPrakriti
+          ? `Keeping selected Prakriti: ${trimmedExistingPrakriti}${selectedAgni ? ` | Agni: ${selectedAgni}` : ''}${selectedKostha ? ` | Kostha: ${selectedKostha}` : ''}`
+          : 'Answer Section 1 for Prakriti, or directly select Agni & Kostha below.',
       };
     }
 
@@ -173,7 +193,9 @@ export const PrakritiAssessmentModal: React.FC<PrakritiAssessmentModalProps> = (
         {/* Live Result Summary Strip */}
         <div className="px-5 py-3 bg-[#E3EFEA] border-b border-[#1B6650]/25 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="text-[#0D3B2E]">
-            <span className="font-bold">Auto-Assessment:</span>{' '}
+            <span className="font-bold">
+              {answeredCount > 0 ? 'Auto-Assessment:' : existingPrakriti.trim() ? 'Current Selection:' : 'Auto-Assessment:'}
+            </span>{' '}
             {answeredCount > 0 ? (
               <>
                 <strong className="text-[#0D3B2E]">{preview.prakriti}</strong>
@@ -182,8 +204,27 @@ export const PrakritiAssessmentModal: React.FC<PrakritiAssessmentModalProps> = (
                 <span className="mx-1.5 text-[#1B6650]">·</span>
                 <span>{preview.kostha}</span>
               </>
+            ) : existingPrakriti.trim() ? (
+              <>
+                <strong className="text-[#0D3B2E]">{existingPrakriti.trim()}</strong>
+                <span className="text-[#4A645B]"> (kept)</span>
+                {selectedAgni && (
+                  <>
+                    <span className="mx-1.5 text-[#1B6650]">·</span>
+                    <span>{selectedAgni}</span>
+                  </>
+                )}
+                {selectedKostha && (
+                  <>
+                    <span className="mx-1.5 text-[#1B6650]">·</span>
+                    <span>{selectedKostha}</span>
+                  </>
+                )}
+              </>
             ) : (
-              <span className="text-[#4A645B] italic">Select patient replies below ({answeredCount}/5 answered)</span>
+              <span className="text-[#4A645B] italic">
+                Answer Section 1 below, or skip straight to Agni &amp; Kostha
+              </span>
             )}
           </div>
           <div className="font-mono text-[11px] font-semibold text-[#0D3B2E] tabular-nums">
@@ -193,12 +234,25 @@ export const PrakritiAssessmentModal: React.FC<PrakritiAssessmentModalProps> = (
 
         {/* Body */}
         <div className="p-5 overflow-y-auto space-y-5">
+          {existingPrakriti.trim() && answeredCount === 0 && (
+            <div className="p-3 rounded-xl bg-[#FDF4DF] border border-[#C49A3B]/50 text-xs text-[#6B4B10] flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 text-[#9E7420] shrink-0 mt-0.5" />
+              <div>
+                <strong>Prakriti already selected ({existingPrakriti.trim()}).</strong> You do{' '}
+                <strong>not</strong> need to fill the 5 questions in Section 1 — just select{' '}
+                <strong>Agni Pariksha</strong> and <strong>Kostha Pariksha</strong> below and click{' '}
+                <strong>Save Agni &amp; Kostha</strong>.
+              </div>
+            </div>
+          )}
+
           <section className="space-y-3.5">
             <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#E4D9BE]">
               <div className="flex items-center gap-2">
                 <Wind className="w-4 h-4 text-[#1B6650]" />
                 <h4 className="text-xs font-bold uppercase tracking-wider text-[#0D3B2E]">
                   1. Sharirika Dosha Questions ({answeredCount}/5)
+                  {existingPrakriti.trim() ? ' · Optional' : ''}
                 </h4>
               </div>
               {canApply && (
@@ -349,7 +403,9 @@ export const PrakritiAssessmentModal: React.FC<PrakritiAssessmentModalProps> = (
             className="px-5 py-2.5 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <CheckCircle2 className="w-4 h-4 text-[#D8B45F]" />
-            <span>Apply Auto-Assessed Prakriti</span>
+            <span>
+              {answeredCount > 0 ? 'Apply Auto-Assessed Prakriti' : 'Save Agni & Kostha'}
+            </span>
           </button>
         </div>
       </div>

@@ -18,6 +18,7 @@ import {
   AlertTriangle,
   Leaf,
   Edit3,
+  Palette,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteConfig } from '../contexts/SiteConfigContext';
@@ -36,16 +37,19 @@ import {
   AYURVEEZ_SUPPORT_WHATSAPP,
   normalizeDriveOrImageUrl,
   normalizeIndianPhone10,
+  WEBSITE_THEMES,
   type AdminPageKey,
   type AdminStaffRecord,
   type AdminStaffRole,
   type PlatformSettings,
   type SocialLinkItem,
   type SocialPlatform,
+  type WebsiteThemeId,
 } from '../lib/types';
 
 type SettingsTopicId =
   | 'identity'
+  | 'theme'
   | 'hero'
   | 'about'
   | 'contact'
@@ -64,6 +68,12 @@ const TOPICS: Array<{
     label: 'Website & Logo',
     desc: 'Brand name, title & logo',
     icon: <Building2 className="w-4 h-4" />,
+  },
+  {
+    id: 'theme',
+    label: 'Color Theme',
+    desc: 'Global colors for all users',
+    icon: <Palette className="w-4 h-4" />,
   },
   {
     id: 'hero',
@@ -202,6 +212,7 @@ export const AdminSettingsPanel: React.FC<AdminSettingsPanelProps> = ({ onSaved 
     websiteName: string;
     websiteTitle: string;
     websiteLogoUrl: string;
+    websiteTheme: WebsiteThemeId;
     businessName: string;
     websiteUrl: string;
     heroEyebrow: string;
@@ -231,6 +242,7 @@ export const AdminSettingsPanel: React.FC<AdminSettingsPanelProps> = ({ onSaved 
     websiteName: AYURVEEZ_PAY_CONFIG.businessName,
     websiteTitle: 'Ayurveez Connect — Ayurvedic care, from home.',
     websiteLogoUrl: '',
+    websiteTheme: 'forest',
     businessName: AYURVEEZ_PAY_CONFIG.businessName,
     websiteUrl: AYURVEEZ_PAY_CONFIG.websiteUrl,
     heroEyebrow: 'Ayurveez Teleconsultation',
@@ -294,6 +306,7 @@ export const AdminSettingsPanel: React.FC<AdminSettingsPanelProps> = ({ onSaved 
           websiteName: s.websiteName || AYURVEEZ_PAY_CONFIG.businessName,
           websiteTitle: s.websiteTitle || 'Ayurveez Connect — Ayurvedic care, from home.',
           websiteLogoUrl: s.websiteLogoUrl || '',
+          websiteTheme: s.websiteTheme || 'forest',
           businessName: s.businessName || AYURVEEZ_PAY_CONFIG.businessName,
           websiteUrl: s.websiteUrl || AYURVEEZ_PAY_CONFIG.websiteUrl,
           heroEyebrow: s.heroEyebrow || 'Ayurveez Teleconsultation',
@@ -411,6 +424,7 @@ export const AdminSettingsPanel: React.FC<AdminSettingsPanelProps> = ({ onSaved 
         websiteName: form.websiteName.trim() || AYURVEEZ_PAY_CONFIG.businessName,
         websiteTitle: form.websiteTitle.trim(),
         websiteLogoUrl: form.websiteLogoUrl.trim(),
+        websiteTheme: form.websiteTheme,
         businessName: form.businessName.trim() || AYURVEEZ_PAY_CONFIG.businessName,
         websiteUrl: form.websiteUrl.trim() || AYURVEEZ_PAY_CONFIG.websiteUrl,
         heroEyebrow: form.heroEyebrow.trim(),
@@ -633,6 +647,111 @@ export const AdminSettingsPanel: React.FC<AdminSettingsPanelProps> = ({ onSaved 
               </div>
 
               <div className="p-5 sm:p-6 space-y-5">
+                {/* 0. GLOBAL COLOR THEME */}
+                {activeTopic === 'theme' && (
+                  <div className="space-y-4">
+                    <div className="p-4 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] text-xs text-[#355248] leading-relaxed">
+                      Pick a color theme below to preview it live right away. Click{' '}
+                      <strong className="text-[#0D3B2E]">Save Changes</strong> to apply the selected
+                      theme globally across every page for all patients, doctors, and admins.
+                      Printable prescriptions always remain clean white with dark ink.
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                      {WEBSITE_THEMES.map((theme) => {
+                        const selected = form.websiteTheme === theme.id;
+                        return (
+                          <button
+                            key={theme.id}
+                            type="button"
+                            onClick={() => {
+                              setForm((prev) => ({ ...prev, websiteTheme: theme.id }));
+                              if (typeof document !== 'undefined') {
+                                document.documentElement.setAttribute('data-theme', theme.id);
+                              }
+                            }}
+                            className={`text-left rounded-2xl border-2 overflow-hidden transition-all cursor-pointer bg-white ${
+                              selected
+                                ? 'border-[#0D3B2E] ring-2 ring-[#C49A3B]/50 shadow-md'
+                                : 'border-[#E4D9BE] hover:border-[#0D3B2E]/50'
+                            }`}
+                          >
+                            {/* Mini visual site preview */}
+                            <div
+                              className="p-3 space-y-2"
+                              style={{ backgroundColor: theme.surface }}
+                            >
+                              <div
+                                className="h-7 rounded-lg px-2.5 flex items-center justify-between"
+                                style={{ backgroundColor: theme.primary }}
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full"
+                                    style={{ backgroundColor: theme.accent }}
+                                  />
+                                  <span className="h-1.5 w-12 rounded-full bg-white/80" />
+                                </div>
+                                <span
+                                  className="h-3 w-8 rounded"
+                                  style={{ backgroundColor: theme.accent }}
+                                />
+                              </div>
+                              <div
+                                className="p-2.5 rounded-lg border flex items-center justify-between gap-2"
+                                style={{
+                                  backgroundColor: theme.card,
+                                  borderColor: 'rgba(0,0,0,0.08)',
+                                }}
+                              >
+                                <div className="space-y-1.5 flex-1">
+                                  <div
+                                    className="h-2 w-20 rounded-full"
+                                    style={{ backgroundColor: theme.primary }}
+                                  />
+                                  <div className="h-1.5 w-14 rounded-full bg-black/20" />
+                                </div>
+                                <span
+                                  className="px-2 py-1 rounded text-[9px] font-bold text-white"
+                                  style={{ backgroundColor: theme.primaryHover }}
+                                >
+                                  Book
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="p-3.5 flex items-start justify-between gap-2 border-t border-[#ECE6D8]">
+                              <div className="min-w-0">
+                                <div className="text-sm font-bold text-[#102A22] flex items-center gap-1.5">
+                                  <span className="truncate">{theme.name}</span>
+                                </div>
+                                <div className="text-[11px] text-[#5A736A] mt-0.5">
+                                  {theme.subtitle}
+                                </div>
+                                <div className="flex items-center gap-1.5 mt-2">
+                                  {[theme.primary, theme.primaryHover, theme.accent, theme.surface].map(
+                                    (swatch, idx) => (
+                                      <span
+                                        key={idx}
+                                        className="w-4 h-4 rounded-full border border-black/15"
+                                        style={{ backgroundColor: swatch }}
+                                        title={swatch}
+                                      />
+                                    )
+                                  )}
+                                </div>
+                              </div>
+                              {selected && (
+                                <CheckCircle2 className="w-5 h-5 text-[#1B6650] shrink-0 mt-0.5" />
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {/* 1. WEBSITE IDENTITY & LOGO */}
                 {activeTopic === 'identity' && (
                   <div className="space-y-5">

@@ -3089,6 +3089,117 @@ export const runAdaptiveDiagnosticInterview = async (
   }
 };
 
+export interface ClinicalImageAnalysisResult {
+  imageQuality: 'good' | 'limited' | 'unclear';
+  imageQualityNote: string;
+  visualFindings: string[];
+  symptomCorrelation: string;
+  primaryImpression: {
+    conditionName: string;
+    ayurvedicName: string;
+    modernName: string;
+    confidencePercent: number;
+    reasoning: string;
+  };
+  differentials: Array<{
+    conditionName: string;
+    ayurvedicName: string;
+    modernName: string;
+    confidencePercent: number;
+    whyConsider: string;
+  }>;
+  questionsToConfirm: string[];
+  recommendedInvestigations: string[];
+  redFlags: string[];
+  suggestedSummaryForSymptoms: string;
+  clinicalDisclaimer: string;
+}
+
+export interface ClinicalImageAnalysisRequest {
+  imageDataUrl: string;
+  symptoms?: string;
+  duration?: string;
+  diseaseHint?: string;
+  patientAge?: number | string;
+  patientGender?: string;
+  prakriti?: string;
+  agni?: string;
+  kostha?: string;
+  notes?: string;
+}
+
+export async function analyzeClinicalImage(
+  req: ClinicalImageAnalysisRequest
+): Promise<ClinicalImageAnalysisResult> {
+  const headers = await getAuthHeaders();
+  const res = await fetch('/api/gemini/analyze-image', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(req),
+  });
+
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(
+      data?.error || `Could not analyze clinical image (HTTP ${res.status}).`
+    );
+  }
+
+  const analysis = data?.analysis ?? (typeof data?.text === 'string' ? JSON.parse(data.text) : null);
+  if (!analysis || typeof analysis !== 'object') {
+    throw new Error('Image analysis returned an unexpected response.');
+  }
+
+  const primary = (analysis.primaryImpression || {}) as Record<string, unknown>;
+  return {
+    imageQuality:
+      analysis.imageQuality === 'good' ||
+      analysis.imageQuality === 'limited' ||
+      analysis.imageQuality === 'unclear'
+        ? analysis.imageQuality
+        : 'limited',
+    imageQualityNote: String(analysis.imageQualityNote || '').trim(),
+    visualFindings: Array.isArray(analysis.visualFindings)
+      ? analysis.visualFindings.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+      : [],
+    symptomCorrelation: String(analysis.symptomCorrelation || '').trim(),
+    primaryImpression: {
+      conditionName: String(primary.conditionName || 'Undetermined pattern').trim(),
+      ayurvedicName: String(primary.ayurvedicName || '').trim(),
+      modernName: String(primary.modernName || '').trim(),
+      confidencePercent: Math.max(0, Math.min(100, Math.round(Number(primary.confidencePercent) || 0))),
+      reasoning: String(primary.reasoning || '').trim(),
+    },
+    differentials: Array.isArray(analysis.differentials)
+      ? analysis.differentials
+          .filter((d: unknown) => d && typeof d === 'object')
+          .map((d: Record<string, unknown>) => ({
+            conditionName: String(d.conditionName || '').trim(),
+            ayurvedicName: String(d.ayurvedicName || '').trim(),
+            modernName: String(d.modernName || '').trim(),
+            confidencePercent: Math.max(0, Math.min(100, Math.round(Number(d.confidencePercent) || 0))),
+            whyConsider: String(d.whyConsider || '').trim(),
+          }))
+          .filter((d: { conditionName: string }) => Boolean(d.conditionName))
+      : [],
+    questionsToConfirm: Array.isArray(analysis.questionsToConfirm)
+      ? analysis.questionsToConfirm.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+      : [],
+    recommendedInvestigations: Array.isArray(analysis.recommendedInvestigations)
+      ? analysis.recommendedInvestigations.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+      : [],
+    redFlags: Array.isArray(analysis.redFlags)
+      ? analysis.redFlags.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+      : [],
+    suggestedSummaryForSymptoms: String(analysis.suggestedSummaryForSymptoms || '').trim(),
+    clinicalDisclaimer: String(
+      analysis.clinicalDisclaimer ||
+        'AI visual decision support only. Confirm by direct clinical examination and appropriate tests before prescribing.'
+    ).trim(),
+  };
+}
+
+
 
 
 

@@ -11,6 +11,8 @@ import {
 const GEMINI_MODEL = 'gemini-helium';
 const MAX_PROMPT_LENGTH = 24000;
 const MAX_SHLOKA_QUERY_LENGTH = 240;
+const MAX_IMAGE_BASE64_LENGTH = 4 * 1024 * 1024; // ~3 MB raw base64 max
+const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
@@ -45,26 +47,26 @@ const ACHARYA_DISPLAY_MAP: Record<string, string> = {
 export async function handleGeminiMedical(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (!enforceMethod(req, res, ['POST'])) return;
 
-  const decoded = await verifyBearerToken(req);
-  if (!decoded) {
-    sendJson(res, 401, { error: 'Please sign in to run live clinical analysis.' });
-    return;
-  }
-
-  const ai = getGeminiClient();
-  if (!ai) {
-    sendJson(res, 503, { error: 'GEMINI_API_KEY is not configured on the server.' });
-    return;
-  }
-
-  const body = await parseJsonBody(req);
-  const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-  if (!prompt || prompt.length > MAX_PROMPT_LENGTH) {
-    sendJson(res, 400, { error: 'Please provide a valid clinical analysis prompt.' });
-    return;
-  }
-
   try {
+    const decoded = await verifyBearerToken(req);
+    if (!decoded) {
+      sendJson(res, 401, { error: 'Please sign in to run live clinical analysis.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      sendJson(res, 503, { error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    const body = await parseJsonBody(req);
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    if (!prompt || prompt.length > MAX_PROMPT_LENGTH) {
+      sendJson(res, 400, { error: 'Please provide a valid clinical analysis prompt.' });
+      return;
+    }
+
     const interaction = await ai.interactions.create({
       model: GEMINI_MODEL,
       input: prompt,
@@ -85,6 +87,7 @@ export async function handleGeminiMedical(req: ApiRequest, res: ApiResponse): Pr
     JSON.parse(rawText);
     sendJson(res, 200, { text: rawText });
   } catch (err) {
+    console.error('[geminiRoutes] handleGeminiMedical failed:', err);
     const message = err instanceof Error ? err.message : 'Clinical AI request failed.';
     sendJson(res, 502, { error: message });
   }
@@ -93,29 +96,30 @@ export async function handleGeminiMedical(req: ApiRequest, res: ApiResponse): Pr
 export async function handleGeminiShlokaSearch(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (!enforceMethod(req, res, ['POST'])) return;
 
-  const decoded = await verifyBearerToken(req);
-  if (!decoded) {
-    sendJson(res, 401, { error: 'Please sign in to search classical shlokas.' });
-    return;
-  }
+  try {
+    const decoded = await verifyBearerToken(req);
+    if (!decoded) {
+      sendJson(res, 401, { error: 'Please sign in to search classical shlokas.' });
+      return;
+    }
 
-  const ai = getGeminiClient();
-  if (!ai) {
-    sendJson(res, 503, { error: 'GEMINI_API_KEY is not configured on the server.' });
-    return;
-  }
+    const ai = getGeminiClient();
+    if (!ai) {
+      sendJson(res, 503, { error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
 
-  const body = await parseJsonBody(req);
-  const query = typeof body.query === 'string' ? body.query.trim() : '';
-  const acharyaRaw = typeof body.acharya === 'string' ? body.acharya.trim().toLowerCase() : 'all';
-  if (!query || query.length > MAX_SHLOKA_QUERY_LENGTH) {
-    sendJson(res, 400, { error: 'Please provide a valid disease or shloka query.' });
-    return;
-  }
+    const body = await parseJsonBody(req);
+    const query = typeof body.query === 'string' ? body.query.trim() : '';
+    const acharyaRaw = typeof body.acharya === 'string' ? body.acharya.trim().toLowerCase() : 'all';
+    if (!query || query.length > MAX_SHLOKA_QUERY_LENGTH) {
+      sendJson(res, 400, { error: 'Please provide a valid disease or shloka query.' });
+      return;
+    }
 
-  const acharyaAuthority = ACHARYA_DISPLAY_MAP[acharyaRaw] || ACHARYA_DISPLAY_MAP.all;
+    const acharyaAuthority = ACHARYA_DISPLAY_MAP[acharyaRaw] || ACHARYA_DISPLAY_MAP.all;
 
-  const prompt = `You are a classical Ayurveda scholar assisting a qualified BAMS physician.
+    const prompt = `You are a classical Ayurveda scholar assisting a qualified BAMS physician.
 Search your classical Samhita knowledge for the disease/concept: "${query}"
 Preferred authority: ${acharyaAuthority}.
 
@@ -144,7 +148,6 @@ Return ONLY valid raw JSON matching this exact shape:
 }
 Include 1 to 3 relevant chikitsaShlokas.`;
 
-  try {
     const interaction = await ai.interactions.create({
       model: GEMINI_MODEL,
       input: prompt,
@@ -164,6 +167,7 @@ Include 1 to 3 relevant chikitsaShlokas.`;
     JSON.parse(rawText);
     sendJson(res, 200, { text: rawText });
   } catch (err) {
+    console.error('[geminiRoutes] handleGeminiShlokaSearch failed:', err);
     const message = err instanceof Error ? err.message : 'Shloka search AI request failed.';
     sendJson(res, 502, { error: message });
   }
@@ -175,25 +179,26 @@ export async function handleGeminiDiagnosticInterview(
 ): Promise<void> {
   if (!enforceMethod(req, res, ['POST'])) return;
 
-  const decoded = await verifyBearerToken(req);
-  if (!decoded) {
-    sendJson(res, 401, { error: 'Please sign in to run live AI diagnostic questioning.' });
-    return;
-  }
+  try {
+    const decoded = await verifyBearerToken(req);
+    if (!decoded) {
+      sendJson(res, 401, { error: 'Please sign in to run live AI diagnostic questioning.' });
+      return;
+    }
 
-  const ai = getGeminiClient();
-  if (!ai) {
-    sendJson(res, 503, { error: 'GEMINI_API_KEY is not configured on the server.' });
-    return;
-  }
+    const ai = getGeminiClient();
+    if (!ai) {
+      sendJson(res, 503, { error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
 
-  const body = await parseJsonBody(req);
-  const symptoms = typeof body.symptoms === 'string' ? body.symptoms.trim().slice(0, 3000) : '';
-  const diseaseHint = typeof body.diseaseHint === 'string' ? body.diseaseHint.trim().slice(0, 300) : '';
-  if (!symptoms && !diseaseHint) {
-    sendJson(res, 400, { error: 'Please enter presenting symptoms or a suspected condition.' });
-    return;
-  }
+    const body = await parseJsonBody(req);
+    const symptoms = typeof body.symptoms === 'string' ? body.symptoms.trim().slice(0, 3000) : '';
+    const diseaseHint = typeof body.diseaseHint === 'string' ? body.diseaseHint.trim().slice(0, 300) : '';
+    if (!symptoms && !diseaseHint) {
+      sendJson(res, 400, { error: 'Please enter presenting symptoms or a suspected condition.' });
+      return;
+    }
 
   const patientAge =
     typeof body.patientAge === 'number' || typeof body.patientAge === 'string'
@@ -316,7 +321,6 @@ Return ONLY raw valid JSON matching this exact shape:
   ]
 }`;
 
-  try {
     const interaction = await ai.interactions.create({
       model: GEMINI_MODEL,
       input: prompt,
@@ -345,8 +349,154 @@ Return ONLY raw valid JSON matching this exact shape:
 
     sendJson(res, 200, { text: rawText });
   } catch (err) {
+    console.error('[geminiRoutes] handleGeminiDiagnosticInterview failed:', err);
     const message = err instanceof Error ? err.message : 'Adaptive diagnostic interview request failed.';
     sendJson(res, 502, { error: message });
   }
 }
+
+export async function handleGeminiAnalyzeImage(
+  req: ApiRequest,
+  res: ApiResponse
+): Promise<void> {
+  if (!enforceMethod(req, res, ['POST'])) return;
+
+  try {
+    const decoded = await verifyBearerToken(req);
+    if (!decoded) {
+      sendJson(res, 401, { error: 'Please sign in to analyze clinical images.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      sendJson(res, 503, { error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    const body = await parseJsonBody(req);
+    const rawDataUrl = typeof body.imageDataUrl === 'string' ? body.imageDataUrl.trim() : '';
+    let mimeType = typeof body.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : '';
+    let base64Data = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
+
+    if (rawDataUrl && (!base64Data || !mimeType)) {
+      const m = rawDataUrl.match(/^data:([^;]+);base64,(.+)$/i);
+      if (m) {
+        mimeType = m[1].toLowerCase();
+        base64Data = m[2];
+      }
+    }
+
+    if (!base64Data || !ALLOWED_IMAGE_MIME_TYPES.has(mimeType)) {
+      sendJson(res, 400, {
+        error: 'Please upload a valid JPG, PNG, or WEBP clinical image.',
+      });
+      return;
+    }
+    if (base64Data.length > MAX_IMAGE_BASE64_LENGTH) {
+      sendJson(res, 400, { error: 'Image payload is too large. Please upload a smaller photo.' });
+      return;
+    }
+
+    const symptoms = typeof body.symptoms === 'string' ? body.symptoms.trim().slice(0, 2000) : '';
+    const duration = typeof body.duration === 'string' ? body.duration.trim().slice(0, 120) : '';
+    const diseaseHint = typeof body.diseaseHint === 'string' ? body.diseaseHint.trim().slice(0, 200) : '';
+    const patientAge =
+      typeof body.patientAge === 'number' || typeof body.patientAge === 'string'
+        ? String(body.patientAge).trim().slice(0, 30)
+        : 'Not specified';
+    const patientGender =
+      typeof body.patientGender === 'string' ? body.patientGender.trim().slice(0, 30) : 'Unspecified';
+    const prakriti = typeof body.prakriti === 'string' ? body.prakriti.trim().slice(0, 120) : '';
+    const agni = typeof body.agni === 'string' ? body.agni.trim().slice(0, 100) : '';
+    const kostha = typeof body.kostha === 'string' ? body.kostha.trim().slice(0, 100) : '';
+    const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 1500) : '';
+
+    const prompt = `You are a senior integrative clinician (Dermatology / Internal Medicine + BAMS Ayurvedic Acharya, Kushtha & Twak Roga specialist) assisting a qualified doctor.
+Carefully inspect the attached clinical photograph together with the patient's symptoms, duration, and history. Correlate visible morphology (lesion type, border, color, scaling, distribution, discharge, lichenification, vesicles, pustules, pigment change, erythema, hair/nail/swelling cues) directly with the clinical history to produce a ranked differential assessment.
+
+If the image is NOT a clear clinical photo (e.g., blurry, dark, unrelated object, or unreadable), honestly state that in "imageQualityNote" and lower confidence accordingly — never fabricate findings.
+
+PATIENT CONTEXT:
+- Age: ${patientAge} | Gender: ${patientGender}
+- Prakriti / Agni / Kostha: ${prakriti || 'Not assessed'}${agni ? ` | ${agni}` : ''}${kostha ? ` | ${kostha}` : ''}
+- Chief Complaints / Symptoms: ${symptoms || 'Not provided'}
+- Duration of Symptoms: ${duration || 'Not provided'}
+- Doctor's Suspected Condition / Hint: ${diseaseHint || 'None'}
+- Past History / Notes: ${notes || 'None'}
+
+Return ONLY valid raw JSON matching this exact shape:
+{
+  "imageQuality": "good" | "limited" | "unclear",
+  "imageQualityNote": "Brief note on photo lighting, focus, or whether a closer photo is needed",
+  "visualFindings": [
+    "Objective visual finding 1 (morphology, color, margin, scaling, distribution, etc.)",
+    "Objective visual finding 2"
+  ],
+  "symptomCorrelation": "2-3 crisp sentences explaining how the visual pattern matches or differs from the reported symptoms and duration",
+  "primaryImpression": {
+    "conditionName": "Most likely combined label, e.g. Tinea Corporis (Dadru Kushtha)",
+    "ayurvedicName": "Specific classical Ayurvedic Vyadhi & dosha subtype (e.g. Dadru Kushtha — Kapha-Pitta Pradhana)",
+    "modernName": "Specific Modern / dermatological diagnosis (e.g. Dermatophytosis / Tinea Corporis)",
+    "confidencePercent": 72,
+    "reasoning": "Why this tops the differential when combining visual findings + symptoms + duration"
+  },
+  "differentials": [
+    {
+      "conditionName": "Name",
+      "ayurvedicName": "Ayurvedic correlate",
+      "modernName": "Modern correlate",
+      "confidencePercent": 60,
+      "whyConsider": "Short differentiating clue"
+    }
+  ],
+  "questionsToConfirm": [
+    "High-yield question for the doctor to ask the patient to differentiate the top mimics"
+  ],
+  "recommendedInvestigations": [
+    "e.g., KOH mount microscopy, Wood's lamp exam, CBC/IgE, skin scraping, blood sugar"
+  ],
+  "redFlags": [
+    "Any urgent warning signs requiring immediate escalation or in-person dermatology review"
+  ],
+  "suggestedSummaryForSymptoms": "Concise 1-2 line clinical visual summary the doctor can optionally append to chief complaints",
+  "clinicalDisclaimer": "AI visual decision support only. Confirm by direct clinical examination, history, and appropriate investigations before prescribing."
+}
+Provide 2 to 4 items in "differentials" (ordered highest to lowest likelihood), 2 to 4 in "questionsToConfirm", and 1 to 3 in "recommendedInvestigations".`;
+
+    const interaction = await ai.interactions.create({
+      model: GEMINI_MODEL,
+      input: [
+        {
+          type: 'image',
+          mime_type: mimeType as 'image/jpeg' | 'image/png' | 'image/webp',
+          data: base64Data,
+        },
+        {
+          type: 'text',
+          text: prompt,
+        },
+      ],
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+      },
+    });
+
+    const rawText = stripJsonCodeFences(interaction.output_text || '');
+    if (!rawText) {
+      sendJson(res, 502, { error: 'Empty response received from Gemini image analysis.' });
+      return;
+    }
+
+    const parsed = JSON.parse(rawText) as Record<string, unknown>;
+    sendJson(res, 200, { analysis: parsed, text: rawText });
+  } catch (err) {
+    console.error('[geminiRoutes] handleGeminiAnalyzeImage failed:', err);
+    const message = err instanceof Error ? err.message : 'Clinical image analysis failed.';
+    sendJson(res, 502, { error: message });
+  }
+}
+
 

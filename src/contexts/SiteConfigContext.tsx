@@ -26,6 +26,7 @@ export const DEFAULT_SITE_CONFIG: PlatformSettings = {
   websiteName: AYURVEEZ_PAY_CONFIG.businessName,
   websiteTitle: 'Ayurveez Connect — Ayurvedic care, from home.',
   websiteLogoUrl: '',
+  websiteTheme: 'forest',
   heroEyebrow: 'Ayurveez Teleconsultation',
   heroHeadline: 'Ayurvedic care, from home.',
   heroTaglineHi: 'आयुर्वेदिक उपचार, अब आपके घर से।',
@@ -66,6 +67,14 @@ function applyRuntimeSideEffects(next: PlatformSettings) {
     } else if (next.websiteName) {
       document.title = `${next.websiteName} — Ayurvedic care, from home.`;
     }
+    const validTheme =
+      next.websiteTheme === 'sandalwood' ||
+      next.websiteTheme === 'tulsi' ||
+      next.websiteTheme === 'lotus' ||
+      next.websiteTheme === 'neem'
+        ? next.websiteTheme
+        : 'forest';
+    document.documentElement.setAttribute('data-theme', validTheme);
   }
 }
 

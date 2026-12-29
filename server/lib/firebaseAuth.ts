@@ -42,9 +42,14 @@ export function getFirebaseConfig(): FirebaseClientConfig {
 }
 
 function getAdminAuthApp() {
-  const cfg = getFirebaseConfig();
-  if (!cfg.projectId) return null;
-  return getApps().length ? getApp() : initializeApp({ projectId: cfg.projectId });
+  try {
+    const cfg = getFirebaseConfig();
+    if (!cfg.projectId) return null;
+    return getApps().length ? getApp() : initializeApp({ projectId: cfg.projectId });
+  } catch (err) {
+    console.error('[firebaseAuth] Failed to initialize Firebase Admin app:', err);
+    return null;
+  }
 }
 
 /**
@@ -52,13 +57,13 @@ function getAdminAuthApp() {
  * Safe on Firebase Starter Tier and Vercel Serverless Node.js runtime.
  */
 export async function verifyBearerToken(req: ApiRequest): Promise<DecodedIdToken | null> {
-  const app = getAdminAuthApp();
-  if (!app) return null;
-  const authHeader = getHeader(req, 'authorization');
-  if (!authHeader.startsWith('Bearer ')) return null;
-  const token = authHeader.slice(7).trim();
-  if (!token) return null;
   try {
+    const app = getAdminAuthApp();
+    if (!app) return null;
+    const authHeader = getHeader(req, 'authorization');
+    if (!authHeader.startsWith('Bearer ')) return null;
+    const token = authHeader.slice(7).trim();
+    if (!token) return null;
     return await getAuth(app).verifyIdToken(token);
   } catch {
     return null;

@@ -15,7 +15,10 @@ import {
   Check,
   Lock,
   ShieldCheck,
+  ImagePlus,
+  Trash2,
 } from 'lucide-react';
+import { compressClinicalImageFile } from '../lib/imageUtils';
 import { useAuth } from '../contexts/AuthContext';
 import {
   bookAppointmentAtomic,
@@ -161,6 +164,10 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
   const [symptoms, setSymptoms] = useState('');
   const [medicalHistory, setMedicalHistory] = useState('');
   const [driveRecordsUrl, setDriveRecordsUrl] = useState('');
+  const [clinicalImageDataUrl, setClinicalImageDataUrl] = useState('');
+  const [clinicalImageName, setClinicalImageName] = useState('');
+  const [clinicalImageUploading, setClinicalImageUploading] = useState(false);
+  const [clinicalImageError, setClinicalImageError] = useState<string | null>(null);
   const [consentGiven, setConsentGiven] = useState(false);
   const [messageConsent, setMessageConsent] = useState(false);
 
@@ -649,6 +656,8 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
           symptomDuration: symptomDuration.trim(),
           symptoms: symptoms.trim(),
           medicalHistory: medicalHistory.trim(),
+          clinicalImageDataUrl: clinicalImageDataUrl || undefined,
+          clinicalImageName: clinicalImageDataUrl ? clinicalImageName || 'clinical-photo.jpg' : undefined,
           date: selectedDate,
           slot: selectedSlot,
         });
@@ -742,6 +751,8 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
         symptoms: symptoms.trim(),
         medicalHistory: medicalHistory.trim(),
         driveRecordsUrl: driveRecordsUrl.trim() || undefined,
+        clinicalImageDataUrl: clinicalImageDataUrl || undefined,
+        clinicalImageName: clinicalImageDataUrl ? clinicalImageName || 'clinical-photo.jpg' : undefined,
         date: selectedDate,
         slot: selectedSlot,
         consentGiven: true,
@@ -2002,6 +2013,98 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
               placeholder="Ongoing medicines, diabetes, BP, allergies..."
               className={inputCls}
             />
+          </div>
+
+          <div className="p-4 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <label className="text-xs font-bold uppercase tracking-wider text-[#0D3B2E] block">
+                  Upload affected area / skin photo (optional)
+                </label>
+                <p className="text-[11px] text-[#5A736A] mt-0.5">
+                  From gallery or files (e.g., skin rash, patch, swelling). Your doctor can review and
+                  analyze it together with your symptoms and duration.
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-semibold cursor-pointer shrink-0">
+                <ImagePlus className="w-3.5 h-3.5 text-[#D8B45F]" />
+                <span>
+                  {clinicalImageUploading
+                    ? 'Processing...'
+                    : clinicalImageDataUrl
+                      ? 'Replace Photo'
+                      : 'Gallery / Files'}
+                </span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  disabled={clinicalImageUploading}
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    setClinicalImageUploading(true);
+                    setClinicalImageError(null);
+                    try {
+                      const compressed = await compressClinicalImageFile(file);
+                      setClinicalImageDataUrl(compressed.dataUrl);
+                      setClinicalImageName(compressed.fileName);
+                    } catch (err) {
+                      setClinicalImageError(
+                        err instanceof Error ? err.message : 'Could not process image.'
+                      );
+                    } finally {
+                      setClinicalImageUploading(false);
+                    }
+                  }}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            {clinicalImageError && (
+              <div className="text-[11px] font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                {clinicalImageError}
+              </div>
+            )}
+
+            {clinicalImageDataUrl && (
+              <div className="flex flex-wrap items-center gap-3 p-2.5 rounded-xl bg-white border border-[#E4D9BE]">
+                <img
+                  src={clinicalImageDataUrl}
+                  alt="Uploaded clinical photo preview"
+                  className="w-20 h-20 rounded-lg object-cover border border-[#E4D9BE] shrink-0"
+                />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="text-xs font-semibold text-[#0D3B2E] truncate">
+                    {clinicalImageName || 'clinical-photo.jpg'}
+                  </div>
+                  <div className="text-[11px] text-[#4A645B]">
+                    Attached securely for your doctor. Automatically deleted after{' '}
+                    <strong>3 months (90 days)</strong>.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClinicalImageDataUrl('');
+                    setClinicalImageName('');
+                    setClinicalImageError(null);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Remove</span>
+                </button>
+              </div>
+            )}
+
+            <p className="text-[10.5px] text-[#5A736A] flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-[#1B6650] shrink-0" />
+              <span>
+                Privacy protection: uploaded photos are auto-deleted from our server after 3 months.
+              </span>
+            </p>
           </div>
 
           <div>

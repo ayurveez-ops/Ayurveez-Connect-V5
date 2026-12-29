@@ -263,6 +263,83 @@ export interface AdminStaffRecord {
   updatedAt?: unknown;
 }
 
+export type WebsiteThemeId =
+  | 'forest'
+  | 'sandalwood'
+  | 'tulsi'
+  | 'lotus'
+  | 'neem';
+
+export interface WebsiteThemeOption {
+  id: WebsiteThemeId;
+  name: string;
+  subtitle: string;
+  primary: string;
+  primaryDark: string;
+  primaryHover: string;
+  accent: string;
+  surface: string;
+  card: string;
+}
+
+export const WEBSITE_THEMES: ReadonlyArray<WebsiteThemeOption> = [
+  {
+    id: 'forest',
+    name: 'Classic Ayurveda',
+    subtitle: 'Deep forest green & warm gold',
+    primary: '#0D3B2E',
+    primaryDark: '#09261E',
+    primaryHover: '#134E3C',
+    accent: '#C49A3B',
+    surface: '#FAF6EE',
+    card: '#FDFBF6',
+  },
+  {
+    id: 'sandalwood',
+    name: 'Sandalwood & Terracotta',
+    subtitle: 'Warm earthen clay, ivory & bronze',
+    primary: '#6E2C1B',
+    primaryDark: '#4B1C11',
+    primaryHover: '#843823',
+    accent: '#C88D3B',
+    surface: '#FCF6F0',
+    card: '#FFFDFB',
+  },
+  {
+    id: 'tulsi',
+    name: 'Tulsi Ocean Teal',
+    subtitle: 'Calm herbal teal, soft mist & amber',
+    primary: '#0F4C5C',
+    primaryDark: '#0A333E',
+    primaryHover: '#166275',
+    accent: '#C9963A',
+    surface: '#F2F8F9',
+    card: '#FAFDFE',
+  },
+  {
+    id: 'lotus',
+    name: 'Royal Lotus Indigo',
+    subtitle: 'Refined deep indigo, pearl & saffron gold',
+    primary: '#232F54',
+    primaryDark: '#17203B',
+    primaryHover: '#304070',
+    accent: '#C99B3B',
+    surface: '#F6F7FB',
+    card: '#FCFCFF',
+  },
+  {
+    id: 'neem',
+    name: 'Neem & Parchment',
+    subtitle: 'Botanical olive moss, linen & copper',
+    primary: '#364A21',
+    primaryDark: '#243215',
+    primaryHover: '#455D2B',
+    accent: '#BC7C37',
+    surface: '#F7F8F1',
+    card: '#FCFDF9',
+  },
+];
+
 export interface PlatformSettings {
   platformFeePct: number;
   upiId?: string;
@@ -281,6 +358,7 @@ export interface PlatformSettings {
   websiteName?: string;
   websiteTitle?: string;
   websiteLogoUrl?: string;
+  websiteTheme?: WebsiteThemeId;
   heroEyebrow?: string;
   heroHeadline?: string;
   heroTaglineHi?: string;
@@ -483,6 +561,10 @@ export interface Appointment {
   symptoms: string;
   medicalHistory?: string;
   driveRecordsUrl?: string;
+  clinicalImageDataUrl?: string;
+  clinicalImageName?: string;
+  clinicalImageUploadedAt?: unknown;
+  clinicalImageExpiresAt?: unknown;
   prescribedInvestigations?: string[];
   investigationReportUrls?: string[];
   investigationReportsUploadedAt?: unknown;

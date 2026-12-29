@@ -31,6 +31,9 @@ import {
   Lock,
   Mail,
   Plus,
+  ImagePlus,
+  Trash2,
+  ScanEye,
 } from 'lucide-react';
 import {
   AYURVEEZ_MEDICATIONS_STORE_URL,
@@ -41,12 +44,19 @@ import {
   type ConsultationMode,
 } from '../lib/types';
 import {
+  compressClinicalImageFile,
+  formatImageExpiryDate,
+  isClinicalImageExpired,
+} from '../lib/imageUtils';
+import {
   queryMedicalAssistant,
   getInstantClinicalAnalysis,
   getInvestigationReferenceDetails,
   searchShlokasWithAI,
   runAdaptiveDiagnosticInterview,
+  analyzeClinicalImage,
   type AIShlokaSearchResult,
+  type ClinicalImageAnalysisResult,
   type DiagnosticCandidate,
   type DiagnosticLanguage,
   type DiagnosticQAHistoryItem,
@@ -85,6 +95,10 @@ export interface MedicosInitialPatient {
   heightCm?: number;
   bmi?: number;
   driveRecordsUrl?: string;
+  clinicalImageDataUrl?: string;
+  clinicalImageName?: string;
+  clinicalImageUploadedAt?: unknown;
+  clinicalImageExpiresAt?: unknown;
 }
 
 function detectPresetAndDiseaseFromPatient(rawSymptoms?: string): {
@@ -324,6 +338,28 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
   const [patientKostha, setPatientKostha] = useState<string>(savedMedicsDraft.patientKostha ?? '');
   const [isPrakritiModalOpen, setIsPrakritiModalOpen] = useState(false);
   const [selectedPresetId, setSelectedPresetId] = useState<string>(savedMedicsDraft.selectedPresetId ?? 'amavata');
+
+  // Clinical Image Upload & AI Visual Analysis state
+  const validInitialClinicalImage =
+    initialPatient?.clinicalImageDataUrl &&
+    !isClinicalImageExpired(
+      initialPatient?.clinicalImageExpiresAt,
+      initialPatient?.clinicalImageUploadedAt
+    )
+      ? initialPatient.clinicalImageDataUrl
+      : '';
+  const [clinicalImageDataUrl, setClinicalImageDataUrl] = useState<string>(validInitialClinicalImage);
+  const [clinicalImageName, setClinicalImageName] = useState<string>(
+    validInitialClinicalImage ? initialPatient?.clinicalImageName || 'patient-photo.jpg' : ''
+  );
+  const [clinicalImageExpiresAt, setClinicalImageExpiresAt] = useState<unknown>(
+    validInitialClinicalImage ? initialPatient?.clinicalImageExpiresAt : undefined
+  );
+  const [clinicalImageUploading, setClinicalImageUploading] = useState(false);
+  const [clinicalImageAnalyzing, setClinicalImageAnalyzing] = useState(false);
+  const [clinicalImageError, setClinicalImageError] = useState<string | null>(null);
+  const [clinicalImageAnalysis, setClinicalImageAnalysis] =
+    useState<ClinicalImageAnalysisResult | null>(null);
 
   const [diseaseInput, setDiseaseInput] = useState(
     savedMedicsDraft.diseaseInput ?? (isCheckupMode ? '' : 'Amavata (Rheumatoid Arthritis)')
@@ -953,10 +989,67 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
   };
 
   const handleSavePrakritiAssessment = (result: PrakritiAssessmentResult) => {
-    setPatientPrakriti(result.prakriti);
-    setPatientAgni(result.agni);
-    setPatientKostha(result.kostha);
-    showNotice('success', `Updated constitution: ${result.prakriti} · ${result.agni} · ${result.kostha}.`);
+    const nextPrakriti = result.prakriti?.trim() || patientPrakriti;
+    if (result.prakriti?.trim()) setPatientPrakriti(result.prakriti.trim());
+    if (result.agni?.trim()) setPatientAgni(result.agni.trim());
+    if (result.kostha?.trim()) setPatientKostha(result.kostha.trim());
+    const parts = [
+      nextPrakriti || '',
+      result.agni?.trim() || patientAgni || '',
+      result.kostha?.trim() || patientKostha || '',
+    ].filter(Boolean);
+    showNotice(
+      'success',
+      parts.length > 0 ? `Updated constitution: ${parts.join(' · ')}.` : 'Updated Pariksha details.'
+    );
+  };
+
+  const handleClinicalImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setClinicalImageUploading(true);
+    setClinicalImageError(null);
+    setClinicalImageAnalysis(null);
+    try {
+      const compressed = await compressClinicalImageFile(file);
+      setClinicalImageDataUrl(compressed.dataUrl);
+      setClinicalImageName(compressed.fileName);
+      setClinicalImageExpiresAt(compressed.expiresAtMs);
+    } catch (err) {
+      setClinicalImageError(
+        err instanceof Error ? err.message : 'Could not process the selected image.'
+      );
+    } finally {
+      setClinicalImageUploading(false);
+    }
+  };
+
+  const handleAnalyzeClinicalImage = async () => {
+    if (!clinicalImageDataUrl) return;
+    setClinicalImageAnalyzing(true);
+    setClinicalImageError(null);
+    try {
+      const result = await analyzeClinicalImage({
+        imageDataUrl: clinicalImageDataUrl,
+        symptoms: symptomsInput.trim() || undefined,
+        duration: durationInput.trim() || undefined,
+        diseaseHint: diseaseInput.trim() || undefined,
+        patientAge,
+        patientGender: patientGender || undefined,
+        prakriti: patientPrakriti || undefined,
+        agni: patientAgni || undefined,
+        kostha: patientKostha || undefined,
+        notes: notesInput.trim() || undefined,
+      });
+      setClinicalImageAnalysis(result);
+    } catch (err) {
+      setClinicalImageError(
+        err instanceof Error ? err.message : 'Could not analyze this clinical image right now.'
+      );
+    } finally {
+      setClinicalImageAnalyzing(false);
+    }
   };
 
   const initializeChecksFromResult = (res: MedicalAnalysisResult) => {
@@ -2518,6 +2611,254 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                 />
               </div>
             )}
+
+            {/* Clinical Image Upload & AI Visual Analysis */}
+            <div className="p-3.5 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#0D3B2E] uppercase tracking-wider">
+                    <ScanEye className="w-3.5 h-3.5 text-[#1B6650]" />
+                    <span>Clinical Image &amp; AI Visual Check (Optional)</span>
+                  </div>
+                  <p className="text-[11px] text-[#4A645B] mt-0.5">
+                    Upload a skin lesion, rash, or clinical photo from gallery/files. AI correlates it
+                    with symptoms &amp; duration. Auto-deleted after 3 months.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#0D3B2E]/35 hover:bg-[#E3EFEA] text-[#0D3B2E] text-[11px] font-bold cursor-pointer">
+                    <ImagePlus className="w-3.5 h-3.5 text-[#1B6650]" />
+                    <span>
+                      {clinicalImageUploading
+                        ? 'Processing...'
+                        : clinicalImageDataUrl
+                          ? 'Replace Image'
+                          : 'Gallery / Files'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      disabled={clinicalImageUploading}
+                      onChange={(e) => void handleClinicalImageSelect(e)}
+                      className="hidden"
+                    />
+                  </label>
+                  {clinicalImageDataUrl && (
+                    <button
+                      type="button"
+                      disabled={clinicalImageAnalyzing}
+                      onClick={() => void handleAnalyzeClinicalImage()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      {clinicalImageAnalyzing ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#D8B45F]" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5 text-[#D8B45F]" />
+                      )}
+                      <span>
+                        {clinicalImageAnalyzing ? 'Analyzing Photo...' : 'Analyze Image with AI'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {clinicalImageError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-medium text-rose-700 flex items-start gap-2">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>{clinicalImageError}</span>
+                </div>
+              )}
+
+              {clinicalImageDataUrl && (
+                <div className="flex flex-wrap items-center gap-3 p-2.5 rounded-xl bg-white border border-[#E4D9BE]">
+                  <img
+                    src={clinicalImageDataUrl}
+                    alt="Patient clinical photo"
+                    className="w-20 h-20 rounded-lg object-cover border border-[#E4D9BE] shrink-0"
+                  />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="text-xs font-bold text-[#0D3B2E] truncate">
+                      {clinicalImageName || 'patient-clinical-photo.jpg'}
+                    </div>
+                    <div className="text-[10.5px] text-[#4A645B]">
+                      Retention: Auto-deletes {formatImageExpiryDate(clinicalImageExpiresAt)} (90 days).
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClinicalImageDataUrl('');
+                      setClinicalImageName('');
+                      setClinicalImageExpiresAt(undefined);
+                      setClinicalImageAnalysis(null);
+                      setClinicalImageError(null);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Remove</span>
+                  </button>
+                </div>
+              )}
+
+              {clinicalImageAnalysis && (
+                <div className="p-3.5 rounded-xl bg-white border border-[#1B6650]/35 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-start justify-between gap-2 pb-2 border-b border-[#E4D9BE]">
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-[#1B6650]">
+                        Primary Visual + Symptom Match ({clinicalImageAnalysis.primaryImpression.confidencePercent}%)
+                      </div>
+                      <div className="font-display text-lg font-semibold text-[#0D3B2E] leading-tight">
+                        {clinicalImageAnalysis.primaryImpression.conditionName}
+                      </div>
+                      {(clinicalImageAnalysis.primaryImpression.ayurvedicName ||
+                        clinicalImageAnalysis.primaryImpression.modernName) && (
+                        <div className="text-[11px] text-[#4A645B] mt-0.5">
+                          {clinicalImageAnalysis.primaryImpression.ayurvedicName && (
+                            <span>
+                              <strong>Ayurveda:</strong>{' '}
+                              {clinicalImageAnalysis.primaryImpression.ayurvedicName}
+                            </span>
+                          )}
+                          {clinicalImageAnalysis.primaryImpression.ayurvedicName &&
+                            clinicalImageAnalysis.primaryImpression.modernName && <span> · </span>}
+                          {clinicalImageAnalysis.primaryImpression.modernName && (
+                            <span>
+                              <strong>Modern:</strong>{' '}
+                              {clinicalImageAnalysis.primaryImpression.modernName}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const label =
+                            clinicalImageAnalysis.primaryImpression.conditionName ||
+                            clinicalImageAnalysis.primaryImpression.modernName ||
+                            clinicalImageAnalysis.primaryImpression.ayurvedicName;
+                          if (label) {
+                            setDiseaseInput(label);
+                            showNotice('success', `Applied image-supported impression: ${label}`);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-[10.5px] font-bold cursor-pointer"
+                      >
+                        Use Diagnosis
+                      </button>
+                      {clinicalImageAnalysis.suggestedSummaryForSymptoms && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const add = clinicalImageAnalysis.suggestedSummaryForSymptoms.trim();
+                            setSymptomsInput((prev: string) =>
+                              prev.trim().includes(add)
+                                ? prev
+                                : `${prev.trim() ? `${prev.trim()}\n` : ''}Visual Exam: ${add}`
+                            );
+                            showNotice('success', 'Appended visual findings to symptoms.');
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-[#1B6650]/40 bg-[#E3EFEA] hover:bg-[#D5E6DE] text-[#0D3B2E] text-[10.5px] font-bold cursor-pointer"
+                        >
+                          Add to Symptoms
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {clinicalImageAnalysis.imageQualityNote && (
+                    <div
+                      className={`text-[11px] px-2.5 py-1.5 rounded-lg border ${
+                        clinicalImageAnalysis.imageQuality === 'good'
+                          ? 'bg-[#E3EFEA] border-[#1B6650]/25 text-[#0D3B2E]'
+                          : 'bg-[#FDF4DF] border-[#C49A3B]/45 text-[#6B4B10]'
+                      }`}
+                    >
+                      <strong>Photo quality ({clinicalImageAnalysis.imageQuality}):</strong>{' '}
+                      {clinicalImageAnalysis.imageQualityNote}
+                    </div>
+                  )}
+
+                  {clinicalImageAnalysis.symptomCorrelation && (
+                    <p className="text-[11.5px] text-[#2C4A3F] leading-relaxed">
+                      <strong>Correlation with symptoms &amp; duration:</strong>{' '}
+                      {clinicalImageAnalysis.symptomCorrelation}
+                    </p>
+                  )}
+
+                  {clinicalImageAnalysis.visualFindings.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[10.5px] font-bold uppercase tracking-wider text-[#355248]">
+                        Observed Visual Features
+                      </div>
+                      <ul className="list-disc list-inside text-[11px] text-[#2C4A3F] space-y-0.5">
+                        {clinicalImageAnalysis.visualFindings.map((f, idx) => (
+                          <li key={idx}>{f}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {clinicalImageAnalysis.differentials.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[10.5px] font-bold uppercase tracking-wider text-[#355248]">
+                        Close Differentials
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {clinicalImageAnalysis.differentials.map((d, idx) => (
+                          <div
+                            key={idx}
+                            className="p-2.5 rounded-lg bg-[#FAF6EE] border border-[#E4D9BE] space-y-0.5"
+                          >
+                            <div className="flex items-center justify-between gap-2 font-bold text-[#0D3B2E]">
+                              <span className="truncate">{d.conditionName}</span>
+                              <span className="font-mono text-[10.5px] text-[#1B6650] tabular-nums shrink-0">
+                                {d.confidencePercent}%
+                              </span>
+                            </div>
+                            <div className="text-[10.5px] text-[#4A645B]">{d.whyConsider}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {clinicalImageAnalysis.questionsToConfirm.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[10.5px] font-bold uppercase tracking-wider text-[#355248]">
+                        Questions to Ask Patient
+                      </div>
+                      <ul className="list-disc list-inside text-[11px] text-[#2C4A3F] space-y-0.5">
+                        {clinicalImageAnalysis.questionsToConfirm.map((q, idx) => (
+                          <li key={idx}>{q}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {clinicalImageAnalysis.recommendedInvestigations.length > 0 && (
+                    <div className="text-[11px] text-[#2C4A3F]">
+                      <strong>Suggested Tests:</strong>{' '}
+                      {clinicalImageAnalysis.recommendedInvestigations.join(', ')}
+                    </div>
+                  )}
+
+                  {clinicalImageAnalysis.redFlags.length > 0 && (
+                    <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-800 space-y-0.5">
+                      <div className="font-bold">Red Flags to Rule Out</div>
+                      <div>{clinicalImageAnalysis.redFlags.join(' • ')}</div>
+                    </div>
+                  )}
+
+                  <div className="text-[10px] text-[#5A736A] italic pt-1 border-t border-[#E4D9BE]">
+                    {clinicalImageAnalysis.clinicalDisclaimer}
+                  </div>
+                </div>
+              )}
+            </div>
 
             {/* Diagnostic Pathy Mode & Questionnaire Choice */}
             <div className="p-3.5 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] space-y-3">
@@ -5070,6 +5411,9 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
         isOpen={isPrakritiModalOpen}
         onClose={() => setIsPrakritiModalOpen(false)}
         onSave={handleSavePrakritiAssessment}
+        existingPrakriti={patientPrakriti}
+        existingAgni={patientAgni}
+        existingKostha={patientKostha}
         isDark={isDark}
       />
 
