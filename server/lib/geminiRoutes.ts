@@ -1,12 +1,12 @@
 import { GoogleGenAI } from '@google/genai';
-import { verifyBearerToken } from './firebaseAuth.ts';
+import { verifyBearerToken } from './firebaseAuth.js';
 import {
   enforceMethod,
   parseJsonBody,
   sendJson,
   type ApiRequest,
   type ApiResponse,
-} from './http.ts';
+} from './http.js';
 
 const GEMINI_MODEL = 'gemini-helium';
 const MAX_PROMPT_LENGTH = 24000;

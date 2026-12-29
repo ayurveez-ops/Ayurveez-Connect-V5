@@ -1,13 +1,16 @@
 {
   "framework": "vite",
+  "installCommand": "npm install",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
     "api/router.ts": {
-      "maxDuration": 30
+      "maxDuration": 30,
+      "includeFiles": "firebase-applet-config.json"
     },
     "api/youpi/webhook.ts": {
-      "maxDuration": 30
+      "maxDuration": 30,
+      "includeFiles": "firebase-applet-config.json"
     }
   },
   "rewrites": [

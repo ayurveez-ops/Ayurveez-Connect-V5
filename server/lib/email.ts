@@ -1,7 +1,7 @@
 import nodemailer from 'nodemailer';
-import { ADMIN_EMAIL } from './firebaseAuth.ts';
-import { getPublicSiteUrl } from './payments.ts';
-import { hasWelcomeEmailBeenSent, markWelcomeEmailSent } from './redis.ts';
+import { ADMIN_EMAIL } from './firebaseAuth.js';
+import { getPublicSiteUrl } from './payments.js';
+import { hasWelcomeEmailBeenSent, markWelcomeEmailSent } from './redis.js';
 
 function escapeHtml(raw: string): string {
   return raw
