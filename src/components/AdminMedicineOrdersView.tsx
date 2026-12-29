@@ -689,19 +689,24 @@ export const AdminMedicineOrdersView: React.FC = () => {
 
                 {/* Built-In Payment Link Preview (shown when amount > 0) */}
                 {previewOrder.paymentUrl && (draft.status === 'pending' || draft.status === 'quoted') && (
-                  <div className="p-3 rounded-xl bg-[#E3EFEA]/70 border border-[#1B6650]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                    <div className="min-w-0 flex items-center gap-2 text-[#0D3B2E]">
-                      <CreditCard className="w-4 h-4 text-[#1B6650] shrink-0" />
-                      <span className="truncate font-mono text-[11px]">{previewOrder.paymentUrl}</span>
+                  <div className="p-3 rounded-xl bg-[#E3EFEA]/70 border border-[#1B6650]/30 space-y-1.5 text-xs">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="min-w-0 flex items-center gap-2 text-[#0D3B2E]">
+                        <CreditCard className="w-4 h-4 text-[#1B6650] shrink-0" />
+                        <span className="truncate font-mono text-[11px]">{previewOrder.paymentUrl}</span>
+                      </div>
+                      <a
+                        href={previewOrder.paymentUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-bold text-[#1B6650] underline shrink-0"
+                      >
+                        Preview <ExternalLink className="w-3 h-3" />
+                      </a>
                     </div>
-                    <a
-                      href={previewOrder.paymentUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-bold text-[#1B6650] underline shrink-0"
-                    >
-                      Preview <ExternalLink className="w-3 h-3" />
-                    </a>
+                    <p className="text-[11px] text-[#355248]">
+                      Opens delivery address form first — patient proceeds to payment options after filling their address.
+                    </p>
                   </div>
                 )}
 

@@ -128,7 +128,7 @@ export const BuiltInCheckoutPage: React.FC<BuiltInCheckoutPageProps> = ({
   const bookingIdParam = searchParams.get('bookingId')?.trim() || '';
   const titleParam = searchParams.get('title')?.trim() || '';
   const amountParam = searchParams.get('amount')?.trim() || '';
-  const categoryParam = (searchParams.get('category')?.trim() || 'consultation') as PgCategory;
+  const categoryParam = (searchParams.get('category')?.trim().toLowerCase() || 'consultation') as PgCategory;
   const exactAmount = searchParams.get('exact') === '1';
   const returnUrl = useMemo(() => safeReturnUrl(searchParams.get('returnUrl') || ''), [searchParams]);
 
@@ -155,7 +155,9 @@ export const BuiltInCheckoutPage: React.FC<BuiltInCheckoutPageProps> = ({
   const [pinLoading, setPinLoading] = useState(false);
   const lastPinRef = useRef('');
 
-  const [step, setStep] = useState<'delivery' | 'pay'>('pay');
+  const [step, setStep] = useState<'delivery' | 'pay'>(() =>
+    categoryParam === 'physical' ? 'delivery' : 'pay'
+  );
   const [payView, setPayView] = useState<PayView>('upi');
   const [showQrDesktopHint, setShowQrDesktopHint] = useState<string | null>(null);
   const [showQrExpanded, setShowQrExpanded] = useState(true);
@@ -203,9 +205,7 @@ export const BuiltInCheckoutPage: React.FC<BuiltInCheckoutPageProps> = ({
             setLoadError('This product or service could not be found.');
           } else {
             setProduct(loadedProduct);
-            if (loadedProduct.category === 'physical') {
-              setStep('delivery');
-            }
+            setStep(loadedProduct.category === 'physical' ? 'delivery' : 'pay');
           }
         }
       } catch {
@@ -811,9 +811,9 @@ export const BuiltInCheckoutPage: React.FC<BuiltInCheckoutPageProps> = ({
                   className="space-y-3.5"
                 >
                   <div className="border-b border-[#E5EBF2] pb-2.5">
-                    <h2 className="text-sm font-bold text-[#0F2437]">Step 1 of 2 — Delivery Details</h2>
+                    <h2 className="text-sm font-bold text-[#0F2437]">Step 1 of 2 — Delivery Address</h2>
                     <p className="text-xs text-[#5E7080] mt-0.5">
-                      Required for physical orders. Expected delivery in 5–7 business days.
+                      Please enter your complete delivery address to continue to checkout. Expected delivery in 5–7 business days.
                     </p>
                   </div>
                   <div className="grid sm:grid-cols-2 gap-3">
@@ -909,24 +909,31 @@ export const BuiltInCheckoutPage: React.FC<BuiltInCheckoutPageProps> = ({
                     type="submit"
                     className="w-full h-11 rounded-lg bg-[#0D3B2E] hover:bg-[#134E3C] text-white text-sm font-semibold cursor-pointer transition-colors"
                   >
-                    Continue to Payment Options
+                    Save Address &amp; Continue to Checkout
                   </button>
                 </form>
               ) : (
                 <div className="space-y-4">
                   {/* Compact Customer Contact Row */}
                   {isPhysical ? (
-                    <div className="flex items-center justify-between gap-2 rounded-lg border border-[#DCE4EE] bg-[#F6F8FB] px-3.5 py-2.5 text-xs text-[#33485C]">
-                      <div className="truncate">
-                        <strong className="text-[#0F2437]">{name}</strong> · {phone} · {city}, {stateName} - {pincode}
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-bold text-[#0D3B2E]">
+                        Step 2 of 2 — Payment Options
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setStep('delivery')}
-                        className="text-[#1A73E8] font-semibold hover:underline shrink-0 cursor-pointer"
-                      >
-                        Change
-                      </button>
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-[#DCE4EE] bg-[#F6F8FB] px-3.5 py-2.5 text-xs text-[#33485C]">
+                        <div className="truncate">
+                          <strong className="text-[#0F2437]">{name}</strong> · {phone} ·{' '}
+                          {address ? `${address}, ` : ''}
+                          {city}, {stateName} - {pincode}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setStep('delivery')}
+                          className="text-[#1A73E8] font-semibold hover:underline shrink-0 cursor-pointer"
+                        >
+                          Change
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <div className="grid sm:grid-cols-2 gap-3 bg-[#F6F8FB] p-3 rounded-lg border border-[#E2E8F0]">
