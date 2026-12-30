@@ -40,6 +40,64 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function formatAuthError(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  if (code === 'auth/unauthorized-domain') {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    return `Google sign-in is blocked for "${host}". Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains (project: ninth-primer-r71nt), then try again.`;
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Google sign-in popup was blocked by your browser. Allow popups for this site or open the app in a new tab and try again.';
+  }
+  if (
+    code === 'auth/operation-not-supported-in-this-environment' ||
+    code === 'auth/web-storage-unsupported'
+  ) {
+    return 'Google sign-in is restricted in this embedded preview or browser storage setting. Open the app directly in a new tab (or enable third-party cookies) and try again.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Google sign-in is not enabled in Firebase Authentication. Enable Google under Firebase Console → Authentication → Sign-in method.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Network error while connecting to Google sign-in. Check your internet connection and try again.';
+  }
+  if (code === 'auth/internal-error') {
+    return 'Google sign-in could not complete in this browser window. Allow popups/cookies or open the app directly in a new tab and try again.';
+  }
+
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        error?: unknown;
+        operationType?: unknown;
+        path?: unknown;
+        authInfo?: { emailVerified?: unknown };
+      };
+      const inner = typeof parsed.error === 'string' ? parsed.error.trim() : '';
+      const op = typeof parsed.operationType === 'string' ? parsed.operationType : '';
+      const p = typeof parsed.path === 'string' ? parsed.path : '';
+      const detail = op || p ? ` (${[op, p].filter(Boolean).join(' ')})` : '';
+      if (parsed.authInfo?.emailVerified === false) {
+        return 'Your Google account email is not verified. Please sign in with a verified Google account.';
+      }
+      if (inner.toLowerCase().includes('permission') || inner.toLowerCase().includes('missing or insufficient')) {
+        return `Signed in, but could not access your account profile${detail}. Please sign out, sign in again, or contact ayurveez@gmail.com.`;
+      }
+      if (inner.toLowerCase().includes('offline') || inner.toLowerCase().includes('network')) {
+        return 'Unable to reach your account database. Check your internet connection and try again.';
+      }
+      if (inner) {
+        return `Unable to load your account profile${detail}: ${inner}`;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return trimmed || 'Google sign-in failed. Please try again.';
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -238,7 +296,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setAuthError(null);
         } catch (err) {
           console.error('Auth profile load failed:', err);
-          setAuthError('Unable to load your account profile right now. Please try again.');
+          setAuthError(formatAuthError(err));
         }
       } else {
         setProfile(null);
@@ -256,7 +314,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pendingRoleRef.current = intendedRole;
       try {
         const cred = await signInWithPopup(auth, googleProvider);
+        if (!cred.user.emailVerified) {
+          setAuthError(
+            'Your Google account email is not verified. Please sign in with a verified Google account to continue.'
+          );
+          return null;
+        }
         const loaded = await loadUserRecords(cred.user, intendedRole);
+        setAuthError(null);
         return loaded;
       } catch (err: unknown) {
         pendingRoleRef.current = undefined;
@@ -264,15 +329,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
           return null;
         }
-        if (code === 'auth/unauthorized-domain') {
-          const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-          setAuthError(
-            `Google sign-in is blocked for "${host}". Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains (project: ninth-primer-r71nt), then try again.`
-          );
-          return null;
-        }
-        const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
-        setAuthError(msg);
+        setAuthError(formatAuthError(err));
         return null;
       }
     },

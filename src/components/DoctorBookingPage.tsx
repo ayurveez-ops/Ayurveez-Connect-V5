@@ -142,7 +142,7 @@ function formatBookingError(err: unknown): string {
 }
 
 export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navigate }) => {
-  const { user, profile, signInWithGoogle } = useAuth();
+  const { user, profile, authError, signInWithGoogle } = useAuth();
   const { config: siteConfig } = useSiteConfig();
   const [doctor, setDoctor] = useState<DoctorPublic | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1104,6 +1104,15 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
           <p className="text-sm text-[#355248] max-w-md mx-auto">
             Use your Google account to reserve a private time slot with {doctor.name} and receive your digital prescription.
           </p>
+          {authError && (
+            <div
+              role="alert"
+              className="max-w-md mx-auto p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 text-left flex items-start gap-2"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{authError}</span>
+            </div>
+          )}
           <button
             type="button"
             onClick={() => void signInWithGoogle('patient')}

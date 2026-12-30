@@ -467,15 +467,21 @@ export const BuiltInCheckoutPage: React.FC<BuiltInCheckoutPageProps> = ({
     return true;
   };
 
-  const submitOrder = async (method: PgPayMethod): Promise<boolean> => {
-    if (!validateContact()) return false;
+  const submitOrder = async (method: PgPayMethod): Promise<string | null> => {
+    if (!validateContact()) {
+      return isPhysical
+        ? 'Please complete your name, mobile number, and delivery address.'
+        : 'Please enter your full name and a valid 10-digit mobile number.';
+    }
     if (isOut) {
-      setError('This item is currently out of stock.');
-      return false;
+      const msg = 'This item is currently out of stock.';
+      setError(msg);
+      return msg;
     }
     if (currentBasePaise < 100) {
-      setError('Invalid payment amount.');
-      return false;
+      const msg = 'Invalid payment amount.';
+      setError(msg);
+      return msg;
     }
     setSubmitting(true);
     setError('');
@@ -526,7 +532,7 @@ export const BuiltInCheckoutPage: React.FC<BuiltInCheckoutPageProps> = ({
       setUpiReturnModal(null);
       setCompletedOrder(order);
       if (method === 'COD') setRedirectSecs(30);
-      return true;
+      return null;
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err || '');
       let msg = raw.trim();
@@ -543,16 +549,16 @@ export const BuiltInCheckoutPage: React.FC<BuiltInCheckoutPageProps> = ({
         }
       }
       const lower = msg.toLowerCase();
+      let friendly: string;
       if (lower.includes('permission') || lower.includes('missing or insufficient')) {
-        setError(
-          `Could not verify payment submission permissions${detail}. Please sign out, sign back in with Google, and try again (or contact ${settings.supportEmail || 'ayurveez@gmail.com'}).`
-        );
+        friendly = `Could not verify payment submission permissions${detail}. Please sign out, sign back in with Google, and try again (or contact ${settings.supportEmail || 'ayurveez@gmail.com'}).`;
       } else if (lower.includes('offline') || lower.includes('network')) {
-        setError('Network connection interrupted while saving your order. Please check your internet and try again.');
+        friendly = 'Network connection interrupted while saving your order. Please check your internet and try again.';
       } else {
-        setError(msg ? `Could not save your order: ${msg}` : 'Could not save your order. Please check your connection and try again.');
+        friendly = msg ? `Could not save your order: ${msg}` : 'Could not save your order. Please check your connection and try again.';
       }
-      return false;
+      setError(friendly);
+      return friendly;
     } finally {
       setSubmitting(false);
     }
@@ -1455,9 +1461,9 @@ export const BuiltInCheckoutPage: React.FC<BuiltInCheckoutPageProps> = ({
                         return;
                       }
                       setUpiModalError('');
-                      const ok = await submitOrder('UPI_QR');
-                      if (!ok) {
-                        setUpiModalError('Could not submit your order. Please try again.');
+                      const errMsg = await submitOrder('UPI_QR');
+                      if (errMsg) {
+                        setUpiModalError(errMsg);
                       }
                     }}
                     className="w-full h-11 rounded-lg bg-[#0D3B2E] hover:bg-[#134E3C] text-white text-sm font-bold cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-2"

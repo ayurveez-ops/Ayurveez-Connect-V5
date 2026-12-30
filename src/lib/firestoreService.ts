@@ -2181,6 +2181,7 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
     ) {
       try {
         usedBatchFallback = true;
+        commitStage = 'batch';
         const [existingAptSnap, existingLockSnap] = await Promise.all([
           getDoc(aptRef),
           getDoc(lockRef),
@@ -2218,35 +2219,7 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
         ) {
           throw batchErr;
         }
-        // Final fallback: write slot_lock first, then appointment (rules allow either existsAfter or exists).
-        // This avoids any Enterprise Edition multi-doc rule quirk and pinpoints the exact failing collection.
-        const batchMsg =
-          batchErr instanceof Error ? batchErr.message.toLowerCase() : String(batchErr || '').toLowerCase();
-        if (batchMsg.includes('permission') || batchMsg.includes('missing or insufficient')) {
-          try {
-            const { lockPayload, record } = buildPayloads(serverTimestamp());
-            commitStage = 'seq_slot_locks';
-            lastPath = `slot_locks/${lockId}`;
-            await withTimeout(
-              setDoc(lockRef, lockPayload),
-              15000,
-              'Submitting your booking timed out. Please check your internet connection and tap "Pay Now" again.'
-            );
-            commitStage = 'seq_appointments';
-            lastPath = `appointments/${appointmentId}`;
-            await withTimeout(
-              setDoc(aptRef, record),
-              15000,
-              'Submitting your booking timed out. Please check your internet connection and tap "Pay Now" again.'
-            );
-            await runPostCommitBestEffort(true);
-            return record as unknown as Appointment;
-          } catch (seqErr) {
-            err = seqErr;
-          }
-        } else {
-          err = batchErr;
-        }
+        err = batchErr;
       }
     }
 
