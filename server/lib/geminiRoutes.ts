@@ -1,11 +1,11 @@
-import { verifyBearerToken } from './firebaseAuth.js';
+import { verifyBearerToken } from './firebaseAuth.ts';
 import {
   enforceMethod,
   parseJsonBody,
   sendJson,
   type ApiRequest,
   type ApiResponse,
-} from './http.js';
+} from './http.ts';
 
 const GEMINI_MODEL = 'gemini-helium';
 const MAX_PROMPT_LENGTH = 24000;

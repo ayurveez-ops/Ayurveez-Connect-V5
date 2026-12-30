@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { getHeader, type ApiRequest } from './http.js';
+import { getHeader, type ApiRequest } from './http.ts';
 
 export const ADMIN_EMAIL = 'ayurveez@gmail.com';
 

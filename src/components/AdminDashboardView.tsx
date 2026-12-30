@@ -568,10 +568,26 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             : d
         )
       );
-      await loadAll();
       flashNotice(`Doctor ${status === 'approved' ? 'approved' : 'rejected'}.`);
-    } catch {
-      setError('Could not update doctor approval status.');
+      void loadAll().catch(() => undefined);
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : '';
+      let detail = raw;
+      if (raw.startsWith('{') && raw.endsWith('}')) {
+        try {
+          const parsed = JSON.parse(raw) as { error?: unknown };
+          if (typeof parsed.error === 'string' && parsed.error.trim()) {
+            detail = parsed.error.trim();
+          }
+        } catch {
+          // keep raw message
+        }
+      }
+      setError(
+        detail
+          ? `Could not update doctor approval status: ${detail}`
+          : 'Could not update doctor approval status.'
+      );
     } finally {
       setBusyId(null);
     }

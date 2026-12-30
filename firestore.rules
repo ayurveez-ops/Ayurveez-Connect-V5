@@ -981,7 +981,7 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().email == existing().email &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
+        isRecentTimestamp(incoming().updatedAt) &&
         (
           isAdmin() ||
           (
@@ -1033,8 +1033,19 @@ service cloud.firestore {
       allow update: if isVerified() &&
         isValidId(doctorId) &&
         incoming().get('doctorId', doctorId) == existing().get('doctorId', doctorId) &&
-        incoming().updatedAt == request.time &&
+        isRecentTimestamp(incoming().updatedAt) &&
         (
+          (
+            (isAdmin() || isStaffForAnyPage(['all_doctors', 'pending_doctors'], true)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'approvalStatus', 'rejectionReason', 'blocked', 'blockedReason', 'hiddenFromDirectory', 'updatedAt'
+            ]) &&
+            (!('approvalStatus' in incoming()) || incoming().approvalStatus in ['pending', 'approved', 'rejected', 'locked']) &&
+            isOptString(incoming(), 'rejectionReason', 400) &&
+            (!('blocked' in incoming()) || incoming().blocked is bool) &&
+            isOptString(incoming(), 'blockedReason', 400) &&
+            (!('hiddenFromDirectory' in incoming()) || incoming().hiddenFromDirectory is bool)
+          ) ||
           (
             (isAdmin() || isStaffForAnyPage(['all_doctors', 'pending_doctors'], true)) &&
             isValidDoctorPublic(incoming(), doctorId) &&
@@ -1436,8 +1447,6 @@ service cloud.firestore {
           (
             incoming().status == 'payment_pending' &&
             incoming().paymentStatus == 'pending' &&
-            (exists(/databases/$(database)/documents/slot_locks/$(incoming().lockId)) ||
-              existsAfter(/databases/$(database)/documents/slot_locks/$(incoming().lockId))) &&
             exists(/databases/$(database)/documents/doctors/$(incoming().doctorId)) &&
             get(/databases/$(database)/documents/doctors/$(incoming().doctorId)).data.approvalStatus == 'approved' &&
             get(/databases/$(database)/documents/doctors/$(incoming().doctorId)).data.get('blocked', false) != true

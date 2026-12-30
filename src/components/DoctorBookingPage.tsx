@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   CalendarDays,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -22,7 +23,6 @@ import { compressClinicalImageFile } from '../lib/imageUtils';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteConfig } from '../contexts/SiteConfigContext';
 import {
-  bookAppointmentAtomic,
   bookFreeFollowUpAppointment,
   getBookedSlotsForDate,
   getDoctorBySlug,
@@ -30,6 +30,7 @@ import {
   listPatientAppointments,
   listPatientApprovedPrescriptions,
   requestServerPaymentQuote,
+  savePendingBookingDraft,
 } from '../lib/firestoreService';
 import {
   calculateBmi,
@@ -64,6 +65,162 @@ interface DoctorBookingPageProps {
   slug: string;
   navigate: (next: AppRoute) => void;
 }
+
+interface PatientSlotDropdownProps {
+  slots: string[];
+  selectedSlot: string;
+  takenSlots: string[];
+  selectedDate: string;
+  now: Date;
+  minLeadHours: number;
+  onSelect: (slot: string) => void;
+}
+
+const PatientSlotDropdown: React.FC<PatientSlotDropdownProps> = ({
+  slots,
+  selectedSlot,
+  takenSlots,
+  selectedDate,
+  now,
+  minLeadHours,
+  onSelect,
+}) => {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  const availableCount = slots.filter((slot) => {
+    const taken = takenSlots.includes(slot);
+    const past = isSlotInPast(selectedDate, slot, now);
+    const tooSoon = !past && isSlotWithinLeadWindow(selectedDate, slot, now, minLeadHours);
+    return !taken && !past && !tooSoon;
+  }).length;
+
+  return (
+    <div ref={containerRef} className="relative">
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="w-full min-h-12 px-4 py-2.5 rounded-xl border border-[#D8CEB3] bg-white hover:border-[#0D3B2E] text-left flex items-center justify-between gap-3 cursor-pointer transition-colors shadow-2xs"
+      >
+        <span className="flex items-center gap-2.5 min-w-0 text-sm text-[#102A22]">
+          <Clock className="w-4 h-4 text-[#9E7420] shrink-0" />
+          {selectedSlot ? (
+            <span className="font-semibold tabular-nums truncate">{selectedSlot}</span>
+          ) : (
+            <span className="text-[#6B7E77] font-medium truncate">
+              {availableCount > 0 ? 'Select a time slot' : 'No available slots on this date'}
+            </span>
+          )}
+        </span>
+        <span className="flex items-center gap-2 shrink-0">
+          <span className="text-[11px] font-medium text-[#5A736A] tabular-nums hidden sm:inline">
+            {availableCount} available
+          </span>
+          <ChevronDown
+            className={`w-4 h-4 text-[#4A645B] transition-transform ${open ? 'rotate-180' : ''}`}
+          />
+        </span>
+      </button>
+
+      {open && (
+        <div
+          role="listbox"
+          aria-label="Available time slots"
+          className="absolute z-30 mt-1.5 w-full rounded-xl border border-[#D8CEB3] bg-white shadow-xl overflow-hidden"
+        >
+          <div className="px-3.5 py-2 bg-[#FAF6EE] border-b border-[#E4D9BE] flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-[#355248]">
+              Choose a slot ({minLeadHours}h+ notice required)
+            </span>
+            <span className="text-[11px] font-medium text-[#5A736A] tabular-nums">
+              {availableCount} / {slots.length} open
+            </span>
+          </div>
+          {slots.length === 0 ? (
+            <div className="px-4 py-5 text-sm text-[#5A736A] text-center">
+              No time slots configured for this day.
+            </div>
+          ) : (
+            <div className="max-h-64 overflow-y-auto p-1.5 space-y-1">
+              {slots.map((slot) => {
+                const taken = takenSlots.includes(slot);
+                const past = isSlotInPast(selectedDate, slot, now);
+                const tooSoon = !past && isSlotWithinLeadWindow(selectedDate, slot, now, minLeadHours);
+                const disabled = taken || past || tooSoon;
+                const active = !disabled && selectedSlot === slot;
+                const statusText = past
+                  ? 'Passed'
+                  : tooSoon
+                    ? `< ${minLeadHours}h notice`
+                    : taken
+                      ? 'Booked'
+                      : 'Available';
+                return (
+                  <button
+                    key={slot}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    disabled={disabled}
+                    onClick={() => {
+                      onSelect(slot);
+                      setOpen(false);
+                    }}
+                    className={`w-full px-3 py-2.5 rounded-lg text-sm tabular-nums flex items-center justify-between gap-3 transition-colors ${
+                      disabled
+                        ? 'bg-[#F6F3EC] text-[#9A9385] opacity-65 cursor-not-allowed'
+                        : active
+                          ? 'bg-[#0D3B2E] text-[#FAF6EE] cursor-pointer'
+                          : 'bg-white text-[#0D3B2E] hover:bg-[#FAF6EE] cursor-pointer'
+                    }`}
+                  >
+                    <span className={`font-semibold ${disabled ? 'line-through' : ''}`}>
+                      {slot}
+                    </span>
+                    <span className="flex items-center gap-1.5">
+                      <span
+                        className={`text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                          active
+                            ? 'bg-white/15 text-[#F4D58D]'
+                            : disabled
+                              ? 'bg-[#E9E3D4] text-[#7D7668]'
+                              : 'bg-[#EBF4EE] text-[#1D5E3F]'
+                        }`}
+                      >
+                        {statusText}
+                      </span>
+                      {active && <Check className="w-4 h-4 text-[#D8B45F] shrink-0" />}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
 
 interface CheckoutDraft {
   selectedDate: string;
@@ -748,7 +905,9 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
       const parsedWeight = patientWeightKg.trim() ? Number(patientWeightKg) : undefined;
       const cleanWhatsapp = whatsappNumber.replace(/\D/g, '').slice(-10);
 
-      await bookAppointmentAtomic({
+      // Hold the booking details locally until the patient actually submits payment on checkout,
+      // so unpaid/abandoned attempts never lock the slot or create an appointment.
+      savePendingBookingDraft({
         doctor,
         clinic,
         consultationMode,
@@ -782,8 +941,8 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
 
       const returnUrl =
         typeof window !== 'undefined'
-          ? `${window.location.origin}/my-appointments`
-          : '/my-appointments';
+          ? `${window.location.origin}/dr/${slug}`
+          : `/dr/${slug}`;
 
       const checkoutUrl = buildBuiltInCheckoutUrl({
         bookingId: paymentQuote.bookingId,
@@ -797,8 +956,6 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
         returnUrl,
       });
 
-      // Replace the current history entry with My Appointments so pressing Back from checkout goes there
-      window.history.replaceState({}, '', '/my-appointments');
       window.location.assign(checkoutUrl);
     } catch (err) {
       const friendlyMsg = formatBookingError(err);
@@ -1724,57 +1881,18 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
                     No slots remain at least {MIN_BOOKING_LEAD_HOURS} hours ahead today. Please choose tomorrow or an upcoming date.
                   </div>
                 )}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  {activeTimeSlots.map((slot) => {
-                    const taken = takenSlots.includes(slot);
-                    const past = isSlotInPast(selectedDate, slot, now);
-                    const tooSoon = !past && isSlotWithinLeadWindow(selectedDate, slot, now, MIN_BOOKING_LEAD_HOURS);
-                    const disabled = taken || past || tooSoon;
-                    const active = !disabled && selectedSlot === slot;
-                    return (
-                      <button
-                        key={slot}
-                        type="button"
-                        disabled={disabled}
-                        onClick={() => {
-                          setError(null);
-                          setSelectedSlot(slot);
-                        }}
-                        title={
-                          past
-                            ? 'This time slot has already passed'
-                            : tooSoon
-                              ? `Requires at least ${MIN_BOOKING_LEAD_HOURS} hours notice`
-                              : taken
-                                ? 'Already booked'
-                                : `Select ${slot}`
-                        }
-                        className={`py-2.5 px-2 rounded-xl border tabular-nums transition-all flex flex-col items-center justify-center ${
-                          past || tooSoon
-                            ? 'bg-[#EFEBE0] text-[#9A9385] border-[#DED7C6] opacity-40 blur-[0.4px] cursor-not-allowed'
-                            : taken
-                              ? 'bg-[#EAE4D6] text-[#7D7668] border-[#DCD4C2] opacity-60 cursor-not-allowed'
-                              : active
-                                ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E] cursor-pointer shadow-xs'
-                                : 'bg-white text-[#0D3B2E] border-[#E4D9BE] hover:border-[#0D3B2E] cursor-pointer'
-                        }`}
-                      >
-                        <span className={`text-sm font-semibold ${disabled ? 'line-through' : ''}`}>
-                          {slot}
-                        </span>
-                        {past && (
-                          <span className="text-[10px] uppercase tracking-wider mt-0.5">Passed</span>
-                        )}
-                        {tooSoon && (
-                          <span className="text-[10px] uppercase tracking-wider mt-0.5">&lt; 6h notice</span>
-                        )}
-                        {!past && !tooSoon && taken && (
-                          <span className="text-[10px] uppercase tracking-wider mt-0.5">Booked</span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
+                <PatientSlotDropdown
+                  slots={activeTimeSlots}
+                  selectedSlot={selectedSlot}
+                  takenSlots={takenSlots}
+                  selectedDate={selectedDate}
+                  now={now}
+                  minLeadHours={MIN_BOOKING_LEAD_HOURS}
+                  onSelect={(slot) => {
+                    setError(null);
+                    setSelectedSlot(slot);
+                  }}
+                />
               </>
             )}
           </div>

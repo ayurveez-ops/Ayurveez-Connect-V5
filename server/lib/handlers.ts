@@ -1,6 +1,6 @@
 import crypto from 'crypto';
-import { getAiSuggestion } from './aiSuggest.js';
-import { sendPaymentStatusEmail, sendPrescriptionEmail, sendWelcomeEmail } from './email.js';
+import { getAiSuggestion } from './aiSuggest.ts';
+import { sendPaymentStatusEmail, sendPrescriptionEmail, sendWelcomeEmail } from './email.ts';
 import {
   fetchPublicFirestoreDoc,
   getFirebaseConfig,
@@ -8,7 +8,7 @@ import {
   parseFirestoreNumber,
   parseFirestoreString,
   verifyBearerToken,
-} from './firebaseAuth.js';
+} from './firebaseAuth.ts';
 import {
   enforceMethod,
   getBookingIdParam,
@@ -18,7 +18,7 @@ import {
   sendJson,
   type ApiRequest,
   type ApiResponse,
-} from './http.js';
+} from './http.ts';
 import {
   AMOUNT_LOCK_TTL_MS,
   AYURVEEZ_PAYEE_NAME,
@@ -34,7 +34,7 @@ import {
   validateSafeExternalUrl,
   verifyQuoteToken,
   verifyYoupiWebhookSignature,
-} from './payments.js';
+} from './payments.ts';
 import {
   acquireFinalAmountLock,
   claimWebhookDelivery,
@@ -45,7 +45,7 @@ import {
   releaseWebhookDelivery,
   saveYoupiEvent,
   type YoupiPaymentEvent,
-} from './redis.js';
+} from './redis.ts';
 
 export async function handleYoupiStatus(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (!enforceMethod(req, res, ['GET'])) return;

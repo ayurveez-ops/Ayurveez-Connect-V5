@@ -1,12 +1,12 @@
 {
-  "projectId": "ninth-primer-r71nt",
-  "appId": "1:157133122057:web:97568266f48efb381ea6d8",
-  "apiKey": "AIzaSyBxe6g6TUZUdV2T5MwdxrSpIaO9fOo5koc",
-  "authDomain": "ninth-primer-r71nt.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-ayurveezb2b-8128378e-718c-41e3-affc-f287d4b3835e",
-  "storageBucket": "ninth-primer-r71nt.firebasestorage.app",
-  "messagingSenderId": "157133122057",
+  "projectId": "ayurveez-connect",
+  "appId": "1:1009830502910:web:0277e638bcc5f761fb20af",
+  "apiKey": "AIzaSyAFqrztauW76-gqsU_Kp5UTEOO5MsZAMVI",
+  "authDomain": "ayurveez-connect.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-ayurveezconnectv-e9b98c34-9772-43c8-a3d8-51c49caaf720",
+  "storageBucket": "ayurveez-connect.firebasestorage.app",
+  "messagingSenderId": "1009830502910",
   "measurementId": "",
-  "oAuthClientId": "157133122057-sn3kedtnv0dtiiad4ci6m0ghnda63iuq.apps.googleusercontent.com",
+  "oAuthClientId": "1009830502910-mpo097b2t2651imt678cui7ueee0u8gq.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

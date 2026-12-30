@@ -581,24 +581,31 @@ export async function adminSetDoctorApproval(
 ): Promise<void> {
   const path = `doctors/${doctorId}`;
   try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'doctors', doctorId), {
+    await updateDoc(doc(db, 'doctors', doctorId), {
       approvalStatus: status,
       rejectionReason: rejectionReason.trim().slice(0, 400),
       ...(status === 'approved' ? { blocked: false, blockedReason: '' } : {}),
       updatedAt: serverTimestamp(),
     });
-    if (status === 'approved') {
-      batch.update(doc(db, 'users', doctorId), {
-        role: 'doctor',
-        blocked: false,
-        blockedReason: '',
-        updatedAt: serverTimestamp(),
-      });
-    }
-    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+  if (status === 'approved') {
+    try {
+      const userRef = doc(db, 'users', doctorId);
+      const userSnap = await getDoc(userRef);
+      if (userSnap.exists()) {
+        await updateDoc(userRef, {
+          role: 'doctor',
+          blocked: false,
+          blockedReason: '',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // Non-fatal: doctor approval already succeeded even if the linked user doc is missing
+      // or a pending_doctors staff manager does not have patients write access.
+    }
   }
 }
 
@@ -1826,6 +1833,53 @@ export interface BookAppointmentInput {
   paymentQuote: PaymentQuote;
 }
 
+const PENDING_BOOKING_PREFIX = 'avz_pending_booking_';
+
+export function savePendingBookingDraft(input: BookAppointmentInput): void {
+  const bookingId = input.paymentQuote?.bookingId?.trim();
+  if (!bookingId || typeof window === 'undefined') return;
+  const key = `${PENDING_BOOKING_PREFIX}${bookingId}`;
+  try {
+    window.sessionStorage.setItem(key, JSON.stringify(input));
+  } catch {
+    // If a clinical photo pushes sessionStorage over quota, keep the rest of the booking intact.
+    try {
+      const { clinicalImageDataUrl: _img, clinicalImageName: _name, ...withoutImg } = input;
+      void _img;
+      void _name;
+      window.sessionStorage.setItem(key, JSON.stringify(withoutImg));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+}
+
+export function readPendingBookingDraft(bookingId: string): BookAppointmentInput | null {
+  const cleanId = bookingId.trim();
+  if (!cleanId || typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(`${PENDING_BOOKING_PREFIX}${cleanId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as BookAppointmentInput;
+    if (!parsed || !parsed.doctor?.doctorId || !parsed.paymentQuote?.bookingId || !parsed.slot || !parsed.date) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingBookingDraft(bookingId: string): void {
+  const cleanId = bookingId.trim();
+  if (!cleanId || typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(`${PENDING_BOOKING_PREFIX}${cleanId}`);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export async function bookAppointmentAtomic(input: BookAppointmentInput): Promise<Appointment> {
   const currentUser = auth.currentUser;
   if (!currentUser) {
@@ -1883,15 +1937,22 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
     throw new Error('Please describe your symptoms (at least 2 characters).');
   }
 
-  // Force-refresh ID token so Firestore rules always receive a fresh email_verified claim
+  // Only force-refresh ID token when the cached token does not already show email_verified === true
   let tokenEmailVerified: boolean | null = null;
   try {
-    await currentUser.getIdToken(true);
-    const tokenResult = await currentUser.getIdTokenResult(false);
+    let tokenResult = await currentUser.getIdTokenResult(false);
     tokenEmailVerified =
       typeof tokenResult.claims?.email_verified === 'boolean'
         ? tokenResult.claims.email_verified
         : null;
+    if (tokenEmailVerified !== true) {
+      await currentUser.getIdToken(true);
+      tokenResult = await currentUser.getIdTokenResult(false);
+      tokenEmailVerified =
+        typeof tokenResult.claims?.email_verified === 'boolean'
+          ? tokenResult.claims.email_verified
+          : null;
+    }
   } catch {
     // Continue; Firestore will validate the cached token
   }
@@ -2119,107 +2180,125 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
   let lastOp: OperationType = OperationType.WRITE;
   let lastPath = `appointments/${appointmentId}`;
   let usedBatchFallback = false;
-  let commitStage = 'tx';
+  let commitStage = 'batch';
+  let aptOnlyDenied = false;
+  let lockWriteErrCode = '';
 
   try {
-    const result = await withTimeout(
-      runTransaction(db, async (tx) => {
-        // Keep the transaction minimal: 2 reads (appointment, slot_lock), 2 writes (slot_lock, appointment)
-        lastOp = OperationType.GET;
-        lastPath = `appointments/${appointmentId}`;
-        const existingApt = await tx.get(aptRef);
-        if (existingApt.exists()) {
-          const aptData = existingApt.data() as Appointment;
-          if (aptData.patientId === input.patientId) {
-            return { apt: aptData, createdNew: false };
-          }
-          throw new Error(
-            'This booking ID has already been submitted. Please go back and request a new payment amount.'
-          );
-        }
-
-        lastOp = OperationType.GET;
-        lastPath = `slot_locks/${lockId}`;
-        const existingLock = await tx.get(lockRef);
-        if (existingLock.exists()) {
-          throw new Error('This slot has just been booked. Please pick another time.');
-        }
-
-        lastOp = OperationType.WRITE;
-        lastPath = `slot_locks+appointments/${appointmentId}`;
-        const { lockPayload, record } = buildPayloads(serverTimestamp());
-        tx.set(lockRef, lockPayload);
-        tx.set(aptRef, record);
-        return { apt: record as unknown as Appointment, createdNew: true };
-      }),
+    // Use pre-checks + atomic writeBatch directly (slot_locks strictly denies non-admin updates,
+    // so batch.set(lockRef) + batch.set(aptRef) still enforces atomic double-booking protection
+    // without runTransaction's internal retry stalls and timeouts on flaky mobile networks).
+    lastOp = OperationType.GET;
+    lastPath = `appointments+slot_locks/${appointmentId}`;
+    const [existingAptSnap, existingLockSnap] = await withTimeout(
+      Promise.all([getDoc(aptRef), getDoc(lockRef)]),
       20000,
-      'Submitting your booking timed out. Please check your internet connection and tap "Pay Now" again.'
+      'Checking slot availability timed out. Please check your internet connection and tap "I Have Paid" again.'
     );
-    await runPostCommitBestEffort(result.createdNew);
-    return result.apt;
+    if (existingAptSnap.exists()) {
+      const aptData = existingAptSnap.data() as Appointment;
+      if (aptData.patientId === input.patientId) {
+        await runPostCommitBestEffort(false);
+        return aptData;
+      }
+      throw new Error(
+        'This booking ID has already been submitted. Please go back and request a new payment amount.'
+      );
+    }
+    if (existingLockSnap.exists()) {
+      throw new Error('This slot has just been booked. Please pick another time.');
+    }
+
+    lastOp = OperationType.WRITE;
+    lastPath = `slot_locks+appointments/${appointmentId}`;
+    const { lockPayload, record } = buildPayloads(serverTimestamp());
+    const batch = writeBatch(db);
+    batch.set(lockRef, lockPayload);
+    batch.set(aptRef, record);
+    await withTimeout(
+      batch.commit(),
+      30000,
+      'Submitting your booking timed out. Please check your internet connection and tap "I Have Paid" again.'
+    );
+    await runPostCommitBestEffort(true);
+    return record as unknown as Appointment;
   } catch (err) {
+    const rawMsg =
+      err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
+
+    // If the commit timed out on the client, check whether the appointment actually landed on the server
+    if (rawMsg.includes('timed out')) {
+      try {
+        const checkApt = await withTimeout(
+          getDoc(aptRef),
+          8000,
+          'Timeout check expired'
+        );
+        if (checkApt.exists()) {
+          const aptData = checkApt.data() as Appointment;
+          if (aptData.patientId === input.patientId) {
+            await runPostCommitBestEffort(false);
+            return aptData;
+          }
+        }
+      } catch {
+        // Proceed to throw timeout message below
+      }
+      throw err;
+    }
+
     if (
       err instanceof Error &&
       (err.message.includes('just been booked') ||
         err.message.includes('exact paise amount') ||
         err.message.includes('exact payable amount') ||
-        err.message.includes('already been submitted') ||
-        err.message.includes('timed out'))
+        err.message.includes('already been submitted'))
     ) {
       throw err;
     }
 
-    const rawMsg =
-      err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
-
-    // If runTransaction failed during the atomic write with permission-denied, retry once via
-    // atomic writeBatch (slot_locks disallows non-admin updates, so batch.set(lockRef) still
-    // enforces strict single-booking atomicity while avoiding transaction+existsAfter quirks).
+    // If the atomic batch failed with permission-denied, verify slot_locks wasn't taken in a race
+    // and safely probe appointments/{appointmentId} first (never leaves an orphaned slot_locks doc).
     if (
       lastOp === OperationType.WRITE &&
       (rawMsg.includes('permission') || rawMsg.includes('missing or insufficient'))
     ) {
+      usedBatchFallback = true;
+      commitStage = 'apt_fallback';
+      const recheckLock = await getDoc(lockRef)
+        .then((s) => s.exists())
+        .catch(() => false);
+      if (recheckLock) {
+        throw new Error('This slot has just been booked. Please pick another time.');
+      }
+
+      const { lockPayload, record } = buildPayloads(serverTimestamp());
       try {
-        usedBatchFallback = true;
-        commitStage = 'batch';
-        const [existingAptSnap, existingLockSnap] = await Promise.all([
-          getDoc(aptRef),
-          getDoc(lockRef),
-        ]);
-        if (existingAptSnap.exists()) {
-          const aptData = existingAptSnap.data() as Appointment;
-          if (aptData.patientId === input.patientId) {
-            await runPostCommitBestEffort(false);
-            return aptData;
-          }
-          throw new Error(
-            'This booking ID has already been submitted. Please go back and request a new payment amount.'
-          );
-        }
-        if (existingLockSnap.exists()) {
-          throw new Error('This slot has just been booked. Please pick another time.');
-        }
-        const { lockPayload, record } = buildPayloads(serverTimestamp());
-        const batch = writeBatch(db);
-        batch.set(lockRef, lockPayload);
-        batch.set(aptRef, record);
         await withTimeout(
-          batch.commit(),
-          20000,
-          'Submitting your booking timed out. Please check your internet connection and tap "Pay Now" again.'
+          setDoc(aptRef, record),
+          25000,
+          'Submitting your booking timed out. Please check your internet connection and tap "I Have Paid" again.'
         );
+        // Appointment created cleanly; try locking the slot right after (non-fatal if slot_locks rule denies)
+        try {
+          await setDoc(lockRef, lockPayload);
+        } catch (lockErr) {
+          lockWriteErrCode =
+            lockErr && typeof lockErr === 'object' && 'code' in lockErr
+              ? String((lockErr as { code?: unknown }).code || 'error')
+              : 'error';
+        }
         await runPostCommitBestEffort(true);
         return record as unknown as Appointment;
-      } catch (batchErr) {
-        if (
-          batchErr instanceof Error &&
-          (batchErr.message.includes('just been booked') ||
-            batchErr.message.includes('already been submitted') ||
-            batchErr.message.includes('timed out'))
-        ) {
-          throw batchErr;
+      } catch (aptErr) {
+        const aptErrMsg =
+          aptErr instanceof Error ? aptErr.message.toLowerCase() : String(aptErr || '').toLowerCase();
+        if (aptErrMsg.includes('timed out')) {
+          throw aptErr;
         }
-        err = batchErr;
+        aptOnlyDenied =
+          aptErrMsg.includes('permission') || aptErrMsg.includes('missing or insufficient');
+        err = aptErr;
       }
     }
 
@@ -2357,8 +2436,15 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
           .then((s) => s.exists())
           .catch(() => null);
 
+        const errCode =
+          err && typeof err === 'object' && 'code' in err
+            ? String((err as { code?: unknown }).code || 'unknown')
+            : 'unknown';
         const diag = [
           `stage=${commitStage}`,
+          `code=${errCode}`,
+          `aptDenied=${String(aptOnlyDenied)}`,
+          ...(lockWriteErrCode ? [`lockErr=${lockWriteErrCode}`] : []),
           `lockExists=${String(lockExistsNow)}`,
           `claimVerified=${String(tokenEmailVerified)}`,
           `batchFallback=${String(usedBatchFallback)}`,

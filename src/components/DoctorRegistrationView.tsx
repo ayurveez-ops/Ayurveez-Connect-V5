@@ -1,18 +1,195 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Plus,
   Trash2,
   Upload,
   AlertCircle,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { registerDoctorApplication } from '../lib/firestoreService';
-import { ALL_DAYS, DEFAULT_SLOTS, type ClinicInfo, type ScheduleByMode } from '../lib/types';
+import {
+  ALL_CLINIC_SLOTS,
+  ALL_DAYS,
+  DEFAULT_SLOTS,
+  parseSlotToMinutes,
+  type ClinicInfo,
+  type ScheduleByMode,
+} from '../lib/types';
 import type { AppRoute } from './ShellHeader';
+
+const MAX_SELECTABLE_SLOTS = 24;
+
+interface SlotDropdownPickerProps {
+  label: string;
+  selected: string[];
+  onChange: (next: string[]) => void;
+  placeholder?: string;
+}
+
+const SlotDropdownPicker: React.FC<SlotDropdownPickerProps> = ({
+  label,
+  selected,
+  onChange,
+  placeholder = 'Select clinic time slots',
+}) => {
+  const [open, setOpen] = useState(false);
+  const [limitNotice, setLimitNotice] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  const sortSlots = (list: string[]) =>
+    [...list].sort((a, b) => (parseSlotToMinutes(a) ?? 0) - (parseSlotToMinutes(b) ?? 0));
+
+  const toggleSlot = (slot: string) => {
+    if (selected.includes(slot)) {
+      setLimitNotice(false);
+      onChange(selected.filter((s) => s !== slot));
+      return;
+    }
+    if (selected.length >= MAX_SELECTABLE_SLOTS) {
+      setLimitNotice(true);
+      return;
+    }
+    setLimitNotice(false);
+    onChange(sortSlots([...selected, slot]));
+  };
+
+  const orderedSelected = sortSlots(selected);
+
+  return (
+    <div ref={containerRef} className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <label className="block text-xs font-semibold uppercase tracking-wider text-[#355248]">
+          {label}
+        </label>
+        <span className="text-[11px] font-medium text-[#5A736A] tabular-nums">
+          {selected.length} / {MAX_SELECTABLE_SLOTS} selected
+        </span>
+      </div>
+
+      <div className="relative">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className="w-full min-h-12 px-4 py-2.5 rounded-xl border border-[#D8CEB3] bg-white hover:border-[#0D3B2E] text-left flex items-center justify-between gap-3 cursor-pointer transition-colors"
+        >
+          <span className="flex items-center gap-2 min-w-0 text-sm text-[#102A22]">
+            <Clock className="w-4 h-4 text-[#9E7420] shrink-0" />
+            <span className="truncate font-medium">
+              {selected.length > 0
+                ? `${selected.length} slot${selected.length === 1 ? '' : 's'} selected`
+                : placeholder}
+            </span>
+          </span>
+          <ChevronDown
+            className={`w-4 h-4 text-[#4A645B] shrink-0 transition-transform ${
+              open ? 'rotate-180' : ''
+            }`}
+          />
+        </button>
+
+        {open && (
+          <div className="absolute z-30 mt-1.5 w-full rounded-xl border border-[#D8CEB3] bg-white shadow-xl overflow-hidden">
+            <div className="px-3 py-2 bg-[#FAF6EE] border-b border-[#E4D9BE] flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-[#355248]">
+                Choose slots (06:00 AM – 10:00 PM)
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setLimitNotice(false);
+                  onChange([]);
+                }}
+                className="text-[11px] font-semibold text-rose-700 hover:underline cursor-pointer"
+              >
+                Clear all
+              </button>
+            </div>
+            <div className="max-h-64 overflow-y-auto p-2 grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+              {ALL_CLINIC_SLOTS.map((slot) => {
+                const active = selected.includes(slot);
+                const disabled = !active && selected.length >= MAX_SELECTABLE_SLOTS;
+                return (
+                  <button
+                    key={slot}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => toggleSlot(slot)}
+                    className={`px-2.5 py-2 rounded-lg border text-xs font-medium tabular-nums flex items-center justify-between gap-1.5 transition-colors ${
+                      active
+                        ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E] cursor-pointer'
+                        : disabled
+                          ? 'bg-[#F5F2EA] text-[#9A9385] border-[#E4D9BE] cursor-not-allowed'
+                          : 'bg-white text-[#102A22] border-[#E4D9BE] hover:border-[#0D3B2E] cursor-pointer'
+                    }`}
+                  >
+                    <span>{slot}</span>
+                    {active && <Check className="w-3.5 h-3.5 text-[#D8B45F] shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+            {limitNotice && (
+              <p className="px-3 py-1.5 bg-amber-50 border-t border-amber-200 text-[11px] text-amber-800 font-medium">
+                You can select up to {MAX_SELECTABLE_SLOTS} slots. Remove one to add another.
+              </p>
+            )}
+            <div className="px-3 py-2 bg-[#FAF6EE] border-t border-[#E4D9BE] flex justify-end">
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                className="px-4 py-1.5 rounded-lg bg-[#0D3B2E] text-[#FAF6EE] text-xs font-semibold cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {orderedSelected.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 pt-0.5">
+          {orderedSelected.map((slot) => (
+            <button
+              key={slot}
+              type="button"
+              onClick={() => toggleSlot(slot)}
+              title={`Remove ${slot}`}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#C49A3B]/20 border border-[#C49A3B]/50 text-[#09261E] text-xs font-semibold tabular-nums hover:bg-rose-50 hover:border-rose-300 hover:text-rose-800 cursor-pointer transition-colors"
+            >
+              <span>{slot}</span>
+              <X className="w-3 h-3" />
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
 
 interface DoctorRegistrationViewProps {
   navigate: (next: AppRoute) => void;
@@ -733,32 +910,12 @@ export const DoctorRegistrationView: React.FC<DoctorRegistrationViewProps> = ({ 
               </div>
             </div>
 
-            <div className="space-y-2">
-              <label className={labelCls}>Time slots</label>
-              <div className="flex flex-wrap gap-2">
-                {DEFAULT_SLOTS.map((slot) => {
-                  const active = timeSlots.includes(slot);
-                  return (
-                    <button
-                      key={slot}
-                      type="button"
-                      onClick={() =>
-                        setTimeSlots((prev) =>
-                          prev.includes(slot) ? prev.filter((s) => s !== slot) : [...prev, slot]
-                        )
-                      }
-                      className={`px-3 py-2 rounded-xl text-xs font-medium cursor-pointer border tabular-nums transition-colors ${
-                        active
-                          ? 'bg-[#C49A3B] text-[#09261E] border-[#C49A3B] font-semibold'
-                          : 'bg-white text-[#355248] border-[#E4D9BE]'
-                      }`}
-                    >
-                      {slot}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <SlotDropdownPicker
+              label="Time slots"
+              selected={timeSlots}
+              onChange={setTimeSlots}
+              placeholder="Select clinic time slots"
+            />
 
             {/* Panchkarma Clinic Question */}
             <div className="p-4 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] space-y-4">
@@ -873,32 +1030,12 @@ export const DoctorRegistrationView: React.FC<DoctorRegistrationViewProps> = ({ 
                     </div>
                   </div>
 
-                  <div className="space-y-2">
-                    <label className={labelCls}>Panchkarma time slots</label>
-                    <div className="flex flex-wrap gap-2">
-                      {DEFAULT_SLOTS.map((slot) => {
-                        const active = panchkarmaSlots.includes(slot);
-                        return (
-                          <button
-                            key={slot}
-                            type="button"
-                            onClick={() =>
-                              setPanchkarmaSlots((prev) =>
-                                prev.includes(slot) ? prev.filter((s) => s !== slot) : [...prev, slot]
-                              )
-                            }
-                            className={`px-3 py-2 rounded-xl text-xs font-medium cursor-pointer border tabular-nums transition-colors ${
-                              active
-                                ? 'bg-[#C49A3B] text-[#09261E] border-[#C49A3B] font-semibold'
-                                : 'bg-white text-[#355248] border-[#E4D9BE]'
-                            }`}
-                          >
-                            {slot}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+                  <SlotDropdownPicker
+                    label="Panchkarma time slots"
+                    selected={panchkarmaSlots}
+                    onChange={setPanchkarmaSlots}
+                    placeholder="Select Panchkarma time slots"
+                  />
                 </div>
               )}
             </div>

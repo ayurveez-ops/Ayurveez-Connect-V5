@@ -111,7 +111,7 @@ export const AdminMedicineOrdersView: React.FC<{ readOnly?: boolean }> = ({ read
           const msg = err instanceof Error ? err.message : String(err);
           if (msg.toLowerCase().includes('permission')) {
             setError(
-              'Access to medicine orders is currently blocked by your live Firestore rules. Publish the latest firestore.rules in Firebase Console (project ninth-primer-r71nt) to enable saving and loading medicine orders.'
+              'Access to medicine orders is currently blocked by your live Firestore rules. Publish the latest firestore.rules in Firebase Console (project ayurveez-connect) to enable saving and loading medicine orders.'
             );
           }
           return [] as MedicineOrder[];

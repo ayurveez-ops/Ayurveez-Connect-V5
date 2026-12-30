@@ -333,7 +333,9 @@ export const PaymentGatewayAdmin: React.FC<PaymentGatewayAdminProps> = ({
         <OrderManagementSection
           orders={orders}
           settings={settings}
+          readOnly={readOnly}
           onCopy={copyText}
+          onRequestDelete={(order) => setDeleteTarget(order)}
           onUpdateShipping={async (orderId, patch) => {
             await updatePgOrderByAdmin(orderId, patch);
             setOrders((prev) =>
@@ -370,10 +372,14 @@ export const PaymentGatewayAdmin: React.FC<PaymentGatewayAdminProps> = ({
             notify('Catalog item saved.');
           }}
           onDeleteProduct={async (id) => {
-            await deletePgProduct(id);
-            setProducts((prev) => prev.filter((p) => p.id !== id));
-            onDataChange?.();
-            notify('Catalog item deleted.');
+            try {
+              await deletePgProduct(id);
+              setProducts((prev) => prev.filter((p) => p.id !== id));
+              onDataChange?.();
+              notify('Catalog item deleted.');
+            } catch {
+              notify('Could not delete catalog item. Please try again.', 'err');
+            }
           }}
         />
       ) : tab === 'catalog_overview' ? (
@@ -827,8 +833,10 @@ const OrderManagementSection: React.FC<{
   orders: PgOrder[];
   settings: PgSettings;
   onCopy: (text: string, msg?: string) => void;
+  readOnly?: boolean;
+  onRequestDelete: (order: PgOrder) => void;
   onUpdateShipping: (orderId: string, patch: Partial<PgOrder>) => Promise<void>;
-}> = ({ orders, settings, onCopy, onUpdateShipping }) => {
+}> = ({ orders, settings, readOnly = false, onCopy, onRequestDelete, onUpdateShipping }) => {
   const physical = orders.filter((o) => o.productCategory === 'physical');
   const [editing, setEditing] = useState<PgOrder | null>(null);
   const [fStatus, setFStatus] = useState<PgFulfillmentStatus>('PLACED');
@@ -947,6 +955,18 @@ const OrderManagementSection: React.FC<{
                     >
                       Open Tracking Link
                     </a>
+                  )}
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      onClick={() => onRequestDelete(o)}
+                      title="Delete order"
+                      aria-label={`Delete order ${o.orderNumber}`}
+                      className="h-8 px-3 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ml-auto"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete</span>
+                    </button>
                   )}
                 </div>
               </div>
@@ -1219,7 +1239,8 @@ const CatalogSection: React.FC<{
   const [sortBy, setSortBy] = useState<'updated' | 'price_asc' | 'price_desc' | 'name'>('updated');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [showAll, setShowAll] = useState(false);
-  const [confirmDelId, setConfirmDelId] = useState<string | null>(null);
+  const [deleteProdTarget, setDeleteProdTarget] = useState<PgProduct | null>(null);
+  const [deletingProd, setDeletingProd] = useState(false);
   const [saving, setSaving] = useState(false);
   const [uploadingImg, setUploadingImg] = useState(false);
   const imgFileRef = useRef<HTMLInputElement | null>(null);
@@ -1538,27 +1559,15 @@ const CatalogSection: React.FC<{
                       >
                         {p.active ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
                       </button>
-                      {confirmDelId === p.id ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void onDeleteProduct(p.id);
-                            setConfirmDelId(null);
-                          }}
-                          className="h-7 px-2 rounded-lg bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
-                        >
-                          Delete
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDelId(p.id)}
-                          className="h-7 w-7 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 inline-flex items-center justify-center cursor-pointer"
-                          aria-label="Delete"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => setDeleteProdTarget(p)}
+                        title="Delete item"
+                        className="h-7 w-7 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 inline-flex items-center justify-center cursor-pointer"
+                        aria-label={`Delete ${p.name}`}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
                     </td>
                   </tr>
                 );
@@ -1638,6 +1647,15 @@ const CatalogSection: React.FC<{
                     title={p.active ? 'Hide' : 'Show'}
                   >
                     {p.active ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteProdTarget(p)}
+                    className="h-7 w-7 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 flex items-center justify-center cursor-pointer"
+                    title="Delete item"
+                    aria-label={`Delete ${p.name}`}
+                  >
+                    <Trash2 className="w-3 h-3" />
                   </button>
                 </div>
               </div>
@@ -1936,6 +1954,64 @@ const CatalogSection: React.FC<{
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {deleteProdTarget && (
+        <div className="fixed inset-0 z-50 bg-[#09261E]/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl border border-[#E4D9BE] p-5 sm:p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display text-xl font-semibold text-[#0D3B2E]">
+                    Delete catalog item?
+                  </h3>
+                  <p className="text-xs text-[#4A645B] mt-1 leading-relaxed">
+                    This will permanently remove{' '}
+                    <strong className="text-[#0D3B2E]">{deleteProdTarget.name}</strong> (
+                    {fmtInrPaise(deleteProdTarget.originalAmountPaise)}) from Catalog &amp; Services.
+                    This cannot be undone.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteProdTarget(null)}
+                className="h-8 w-8 rounded-lg border border-[#E4D9BE] flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#ECE6D8]">
+              <button
+                type="button"
+                onClick={() => setDeleteProdTarget(null)}
+                className="h-9 px-4 rounded-xl border border-[#E4D9BE] text-xs font-semibold text-[#0D3B2E] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingProd}
+                onClick={async () => {
+                  setDeletingProd(true);
+                  try {
+                    await onDeleteProduct(deleteProdTarget.id);
+                    setDeleteProdTarget(null);
+                  } finally {
+                    setDeletingProd(false);
+                  }
+                }}
+                className="h-9 px-4 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{deletingProd ? 'Deleting...' : 'Delete Permanently'}</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

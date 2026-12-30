@@ -44,7 +44,7 @@ function formatAuthError(err: unknown): string {
   const code = (err as { code?: string })?.code || '';
   if (code === 'auth/unauthorized-domain') {
     const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-    return `Google sign-in is blocked for "${host}". Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains (project: ninth-primer-r71nt), then try again.`;
+    return `Google sign-in is blocked for "${host}". Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains (project: ayurveez-connect), then try again.`;
   }
   if (code === 'auth/popup-blocked') {
     return 'Google sign-in popup was blocked by your browser. Allow popups for this site or open the app in a new tab and try again.';

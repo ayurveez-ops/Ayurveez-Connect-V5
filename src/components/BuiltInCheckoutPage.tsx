@@ -15,6 +15,11 @@ import {
   Truck,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import {
+  bookAppointmentAtomic,
+  clearPendingBookingDraft,
+  readPendingBookingDraft,
+} from '../lib/firestoreService';
 import { createPgOrder, getPgProduct, getPgSettings } from '../lib/pgFirestoreService';
 import { QrSvg } from '../lib/pgQr';
 import {
@@ -527,6 +532,12 @@ export const BuiltInCheckoutPage: React.FC<BuiltInCheckoutPageProps> = ({
         createdAt: nowIso,
         updatedAt: nowIso,
       };
+      // Only create the appointment and lock the time slot when the user actually submits payment.
+      const pendingBooking = bookingIdParam ? readPendingBookingDraft(bookingIdParam) : null;
+      if (pendingBooking) {
+        await bookAppointmentAtomic(pendingBooking);
+        clearPendingBookingDraft(bookingIdParam);
+      }
       await createPgOrder(order);
       clearPendingUpiReturn();
       setUpiReturnModal(null);
@@ -706,7 +717,7 @@ export const BuiltInCheckoutPage: React.FC<BuiltInCheckoutPageProps> = ({
           <div className="pt-2">
             <button
               type="button"
-              onClick={handleBack}
+              onClick={() => (bookingIdParam && user ? onNavigateAppointments() : handleBack())}
               className="px-6 py-2.5 rounded-lg bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-sm font-semibold cursor-pointer"
             >
               {bookingIdParam ? 'View My Appointments' : returnUrl ? 'Return to Previous Page' : 'Back to Home'}
@@ -1105,14 +1116,20 @@ export const BuiltInCheckoutPage: React.FC<BuiltInCheckoutPageProps> = ({
 
                           <div>
                             <label className="block text-[11px] font-semibold text-[#33485C] mb-1">
-                              12-Digit UTR / Reference Number
+                              12-Digit UTR / Reference Number{' '}
+                              <span className="font-normal text-[#6B7D8F]">(Optional — for faster verification)</span>
                             </label>
                             <input
                               value={utr}
                               onChange={(e) => setUtr(e.target.value)}
-                              placeholder="Enter bank transfer UTR / Ref No."
+                              placeholder="Optional — enter bank transfer UTR / Ref No."
                               className="w-full h-10 rounded-lg border border-[#CFD8E3] px-3 text-sm font-mono text-[#0F2437] focus:outline-none focus:ring-2 focus:ring-[#1A73E8]/30 focus:border-[#1A73E8]"
                             />
+                          </div>
+
+                          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 leading-relaxed">
+                            <strong>Important:</strong> After completing your bank transfer, please click{' '}
+                            <strong>&ldquo;I Have Transferred&rdquo;</strong> below to confirm your order. UTR is optional.
                           </div>
 
                           <button
@@ -1222,20 +1239,28 @@ export const BuiltInCheckoutPage: React.FC<BuiltInCheckoutPageProps> = ({
                                     <span>Copy</span>
                                   </button>
                                 </div>
+                                <p className="text-[11px] text-[#355248] text-center font-medium">
+                                  After scanning and paying, click <strong>&ldquo;I Have Paid&rdquo;</strong> below to confirm.
+                                </p>
                               </div>
                             )}
                           </div>
 
                           {/* UTR + Submit */}
-                          <div className="space-y-2.5 pt-1 border-t border-[#E6ECF2]">
+                          <div className="space-y-2.5 pt-2 border-t border-[#E6ECF2]">
+                            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 leading-relaxed">
+                              <strong>Important:</strong> If you have completed the payment, please tap{' '}
+                              <strong>&ldquo;I Have Paid&rdquo;</strong> below so we can verify and confirm your booking. UTR is optional.
+                            </div>
                             <div>
                               <label className="block text-[11px] font-semibold text-[#33485C] mb-1">
-                                12-Digit UTR / Transaction Ref (for faster verification)
+                                12-Digit UTR / Transaction Ref{' '}
+                                <span className="font-normal text-[#6B7D8F]">(Optional — for faster verification)</span>
                               </label>
                               <input
                                 value={utr}
                                 onChange={(e) => setUtr(e.target.value)}
-                                placeholder="e.g. 436128901234"
+                                placeholder="Optional — e.g. 436128901234"
                                 className="w-full h-10 rounded-lg border border-[#CFD8E3] px-3 text-sm font-mono text-[#0F2437] focus:outline-none focus:ring-2 focus:ring-[#1A73E8]/30 focus:border-[#1A73E8]"
                               />
                             </div>
@@ -1469,7 +1494,7 @@ export const BuiltInCheckoutPage: React.FC<BuiltInCheckoutPageProps> = ({
                     className="w-full h-11 rounded-lg bg-[#0D3B2E] hover:bg-[#134E3C] text-white text-sm font-bold cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-2"
                   >
                     {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-                    <span>Submit &amp; Wait for Verification</span>
+                    <span>Yes, I Have Paid — Submit for Verification</span>
                   </button>
                   <div className="flex gap-2">
                     <button

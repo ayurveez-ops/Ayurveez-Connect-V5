@@ -1,6 +1,6 @@
-import { ADMIN_EMAIL } from './firebaseAuth.js';
-import { getPublicSiteUrl } from './payments.js';
-import { hasWelcomeEmailBeenSent, markWelcomeEmailSent } from './redis.js';
+import { ADMIN_EMAIL } from './firebaseAuth.ts';
+import { getPublicSiteUrl } from './payments.ts';
+import { hasWelcomeEmailBeenSent, markWelcomeEmailSent } from './redis.ts';
 
 async function createGmailTransporter(user: string, pass: string) {
   const mod = await import('nodemailer');
