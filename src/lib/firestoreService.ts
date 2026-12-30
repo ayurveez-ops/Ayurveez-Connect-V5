@@ -1753,6 +1753,24 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
     throw new Error('Please describe your symptoms (at least 2 characters).');
   }
 
+  // Force-refresh ID token so Firestore rules always receive a fresh email_verified claim
+  let tokenEmailVerified: boolean | null = null;
+  try {
+    await currentUser.getIdToken(true);
+    const tokenResult = await currentUser.getIdTokenResult(false);
+    tokenEmailVerified =
+      typeof tokenResult.claims?.email_verified === 'boolean'
+        ? tokenResult.claims.email_verified
+        : null;
+  } catch {
+    // Continue; Firestore will validate the cached token
+  }
+  if (tokenEmailVerified === false) {
+    throw new Error(
+      'Your Google sign-in token does not show a verified email yet. Please sign out, sign back in with Google, and click "Pay Now" again.'
+    );
+  }
+
   const withTimeout = <T,>(promise: Promise<T>, ms: number, msg: string): Promise<T> =>
     new Promise<T>((resolve, reject) => {
       const timer = window.setTimeout(() => reject(new Error(msg)), ms);
@@ -1768,24 +1786,221 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
       );
     });
 
+  const nowMs = Date.now();
+  const serverExpMs = Number(quote.expiresAtMs);
+  const targetExpMs =
+    Number.isFinite(serverExpMs) && serverExpMs > 0
+      ? serverExpMs
+      : nowMs + Math.max(1, AMOUNT_LOCK_HOURS - 1) * 60 * 60 * 1000;
+  const expiresAt = Timestamp.fromMillis(targetExpMs);
+
+  const safeDiscountPaise = Math.max(
+    1,
+    Math.min(99, Math.round(Number(quote.discountPaise ?? quote.uniquePaise) || 1))
+  );
+  const safeDiscountAmount = Number((safeDiscountPaise / 100).toFixed(2));
+  const safeAmountPaise = Math.max(
+    1,
+    Math.min(10000099, Math.round(Number(quote.amountPaise) || 0))
+  );
+  const safeRoundedRupees = Math.max(0, Math.min(100000, Math.floor(safeAmountPaise / 100)));
+  const safeUniquePaise = safeDiscountPaise;
+  const safeConsultationFee = Math.max(
+    0,
+    Math.min(50000, Number(quote.consultationFee) || 0)
+  );
+  const safePlatformFeePct = Math.max(
+    0,
+    Math.min(50, Number(quote.platformFeePct) || 0)
+  );
+  const safePlatformFee = Math.max(0, Math.min(25000, Number(quote.platformFee) || 0));
+  const safeRoundUpDiff = 0;
+  const safeMatchingAmount = safeDiscountAmount;
+  const safeTotalPayable = Math.max(
+    0,
+    Math.min(100000, Number((safeAmountPaise / 100).toFixed(2)))
+  );
+  const safeAge = Number.isFinite(input.patientAge)
+    ? Math.max(0, Math.min(120, Math.round(input.patientAge)))
+    : 0;
+  const isClinic =
+    (safeMode === 'clinic' || safeMode === 'panchkarma') && Boolean(input.clinic);
+  const rawDriveUrl = (input.driveRecordsUrl || '')
+    .trim()
+    .replace(/^https:\/\//i, 'https://');
+  const safeDriveUrl =
+    rawDriveUrl && rawDriveUrl.startsWith('https://') ? rawDriveUrl.slice(0, 500) : '';
+  const rawClinicalImg = (input.clinicalImageDataUrl || '')
+    .trim()
+    .replace(/^data:image\/(jpeg|jpg|png|webp);base64,/i, (m) => m.toLowerCase());
+  const hasValidClinicalImg =
+    Boolean(rawClinicalImg) &&
+    /^data:image\/(jpeg|jpg|png|webp);base64,/.test(rawClinicalImg) &&
+    rawClinicalImg.length <= 350000;
+  const safeDoctorSlug = /^[a-z0-9-]{2,80}$/.test(input.doctor.slug || '')
+    ? input.doctor.slug
+    : slugifyDoctorName(input.doctor.name || 'ayurveda-doctor');
+
+  const buildPayloads = (now: ReturnType<typeof serverTimestamp>) => {
+    const lockPayload = {
+      doctorId: input.doctor.doctorId,
+      date: input.date,
+      slot: input.slot.trim().slice(0, 30),
+      active: true,
+      createdAt: now,
+    };
+    const record: Record<string, unknown> = {
+      appointmentId,
+      bookingId,
+      lockId,
+      amountLockId,
+      doctorId: input.doctor.doctorId,
+      doctorName: (input.doctor.name.trim() || 'Doctor').slice(0, 120),
+      doctorSlug: safeDoctorSlug,
+      consultationMode: safeMode,
+      ...(safeMode === 'online' && input.onlineCallType
+        ? { onlineCallType: input.onlineCallType }
+        : {}),
+      clinicName: isClinic ? input.clinic!.name.trim().slice(0, 160) : '',
+      clinicAddress: isClinic ? input.clinic!.address.trim().slice(0, 300) : '',
+      clinicPhone: isClinic ? (input.clinic!.phone || '').trim().slice(0, 40) : '',
+      patientId: input.patientId,
+      patientName: (input.patientName.trim() || 'Patient').slice(0, 120),
+      patientEmail: cleanPatientEmail,
+      patientMobile: (input.patientMobile || cleanWhatsapp).trim().slice(0, 25),
+      whatsappNumber: cleanWhatsapp,
+      messageConsent: true,
+      patientAge: safeAge,
+      patientGender: safeGender,
+      visitType: input.visitType === 'follow_up' ? 'follow_up' : 'new',
+      ...(input.followUpOfAppointmentId?.trim()
+        ? { followUpOfAppointmentId: input.followUpOfAppointmentId.trim().slice(0, 128) }
+        : {}),
+      symptomDuration: (input.symptomDuration || '').trim().slice(0, 120),
+      symptoms: cleanSymptoms,
+      medicalHistory: input.medicalHistory.trim().slice(0, 1000),
+      ...(safeDriveUrl ? { driveRecordsUrl: safeDriveUrl } : {}),
+      ...(hasValidClinicalImg
+        ? {
+            clinicalImageDataUrl: rawClinicalImg,
+            clinicalImageName: (input.clinicalImageName || 'clinical-photo.jpg')
+              .trim()
+              .slice(0, 160),
+            clinicalImageUploadedAt: now,
+            clinicalImageExpiresAt: Timestamp.fromMillis(nowMs + 90 * 24 * 60 * 60 * 1000),
+          }
+        : {}),
+      consentGiven: true,
+      date: input.date,
+      slot: input.slot.trim().slice(0, 30),
+      status: 'payment_pending' as AppointmentStatus,
+      consultationLink: '',
+      paymentStatus: 'pending',
+      consultationFee: safeConsultationFee,
+      platformFeePct: safePlatformFeePct,
+      platformFee: safePlatformFee,
+      roundUpDiff: safeRoundUpDiff,
+      discountPaise: safeDiscountPaise,
+      discountAmount: safeDiscountAmount,
+      uniquePaise: safeUniquePaise,
+      matchingAmount: safeMatchingAmount,
+      totalPayable: safeTotalPayable,
+      amountPaise: safeAmountPaise,
+      paymentSubmittedAt: now,
+      verificationEmailStatus: 'not_sent',
+      rejectionEmailStatus: 'not_sent',
+      payoutStatus: 'unpaid',
+      payoutAmount: safeConsultationFee,
+      payoutReference: '',
+      payoutDate: '',
+      createdAt: now,
+      updatedAt: now,
+    };
+    if (
+      input.patientHeightCm !== undefined &&
+      Number.isFinite(input.patientHeightCm) &&
+      input.patientHeightCm > 0
+    ) {
+      record.patientHeightCm = Math.max(
+        0,
+        Math.min(300, Math.round(input.patientHeightCm * 10) / 10)
+      );
+    }
+    if (
+      input.patientWeightKg !== undefined &&
+      Number.isFinite(input.patientWeightKg) &&
+      input.patientWeightKg > 0
+    ) {
+      record.patientWeightKg = Math.max(
+        0,
+        Math.min(400, Math.round(input.patientWeightKg * 10) / 10)
+      );
+    }
+    if (
+      input.patientBmi !== undefined &&
+      Number.isFinite(input.patientBmi) &&
+      input.patientBmi > 0
+    ) {
+      record.patientBmi = Math.max(0, Math.min(150, Math.round(input.patientBmi * 10) / 10));
+    }
+    return { lockPayload, record };
+  };
+
+  const runPostCommitBestEffort = async (createdNew: boolean) => {
+    if (createdNew) {
+      // Best-effort secondary Firestore amount lock (authoritative lock is Redis on /api/payment-quote).
+      try {
+        const existingAmt = await getDoc(amountLockRef);
+        let shouldWrite = true;
+        if (existingAmt.exists()) {
+          const amtData = existingAmt.data() as AmountLock;
+          const exp = amtData.expiresAt as { toMillis?: () => number } | undefined;
+          const expMs = exp && typeof exp.toMillis === 'function' ? exp.toMillis() : 0;
+          if (amtData.bookingId === bookingId || expMs > Date.now() - 5 * 60 * 1000) {
+            shouldWrite = false;
+          }
+        }
+        if (shouldWrite) {
+          await setDoc(amountLockRef, {
+            roundedRupees: safeRoundedRupees,
+            paise: safeAmountPaise % 100,
+            amountPaise: safeAmountPaise,
+            discountPaise: safeDiscountPaise,
+            discountAmount: safeDiscountAmount,
+            bookingId,
+            expiresAt,
+            createdAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Non-fatal — server Redis lock already guards unique payable amount
+      }
+    }
+    try {
+      await updateDoc(doc(db, 'users', input.patientId), {
+        mobile: cleanWhatsapp,
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-fatal — appointment already carries the validated WhatsApp number
+    }
+  };
+
   let lastOp: OperationType = OperationType.WRITE;
   let lastPath = `appointments/${appointmentId}`;
+  let usedBatchFallback = false;
 
   try {
-    return await withTimeout(
+    const result = await withTimeout(
       runTransaction(db, async (tx) => {
-        // Sequential reads inside transaction for maximum compatibility across Firestore editions
+        // Keep the transaction minimal: 2 reads (appointment, slot_lock), 2 writes (slot_lock, appointment)
         lastOp = OperationType.GET;
         lastPath = `appointments/${appointmentId}`;
         const existingApt = await tx.get(aptRef);
         if (existingApt.exists()) {
           const aptData = existingApt.data() as Appointment;
           if (aptData.patientId === input.patientId) {
-            return {
-              apt: aptData,
-              shouldWriteAmountLock: false,
-              amountLockPayload: null,
-            };
+            return { apt: aptData, createdNew: false };
           }
           throw new Error(
             'This booking ID has already been submitted. Please go back and request a new payment amount.'
@@ -1799,236 +2014,18 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
           throw new Error('This slot has just been booked. Please pick another time.');
         }
 
-        lastOp = OperationType.GET;
-        lastPath = `amount_locks/${amountLockId}`;
-        const existingAmountLock = await tx.get(amountLockRef);
-        let shouldWriteAmountLock = true;
-        if (existingAmountLock.exists()) {
-          const amtData = existingAmountLock.data() as AmountLock;
-          const exp = amtData.expiresAt as { toMillis?: () => number } | undefined;
-          const expMs = exp && typeof exp.toMillis === 'function' ? exp.toMillis() : 0;
-          if (amtData.bookingId === bookingId) {
-            // Same booking already holds this amount lock — avoid update rule rejection on retries
-            shouldWriteAmountLock = false;
-          } else if (expMs > Date.now() - 5 * 60 * 1000) {
-            // 5-minute buffer prevents device-vs-server clock skew from triggering permission-denied
-            throw new Error(
-              'Another booking just claimed this exact payable amount. Please go back and continue to payment again to get a new unique discount.'
-            );
-          }
-        }
-
-        const now = serverTimestamp();
-        const nowMs = Date.now();
-        // Trust the server-signed quote expiry timestamp directly so browser clock skew
-        // cannot push expiresAt outside the Firestore rule's [request.time, request.time + 50h] window.
-        const serverExpMs = Number(quote.expiresAtMs);
-        const targetExpMs =
-          Number.isFinite(serverExpMs) && serverExpMs > 0
-            ? serverExpMs
-            : nowMs + Math.max(1, AMOUNT_LOCK_HOURS - 1) * 60 * 60 * 1000;
-        const expiresAt = Timestamp.fromMillis(targetExpMs);
-
-        const safeDiscountPaise = Math.max(
-          1,
-          Math.min(99, Math.round(Number(quote.discountPaise ?? quote.uniquePaise) || 1))
-        );
-        const safeDiscountAmount = Number((safeDiscountPaise / 100).toFixed(2));
-        const safeAmountPaise = Math.max(
-          1,
-          Math.min(10000099, Math.round(Number(quote.amountPaise) || 0))
-        );
-        const safeRoundedRupees = Math.max(
-          0,
-          Math.min(100000, Math.floor(safeAmountPaise / 100))
-        );
-        const safeUniquePaise = safeDiscountPaise;
-        const safeConsultationFee = Math.max(
-          0,
-          Math.min(50000, Number(quote.consultationFee) || 0)
-        );
-        const safePlatformFeePct = Math.max(
-          0,
-          Math.min(50, Number(quote.platformFeePct) || 0)
-        );
-        const safePlatformFee = Math.max(0, Math.min(25000, Number(quote.platformFee) || 0));
-        const safeRoundUpDiff = 0;
-        const safeMatchingAmount = safeDiscountAmount;
-        const safeTotalPayable = Math.max(
-          0,
-          Math.min(100000, Number((safeAmountPaise / 100).toFixed(2)))
-        );
-        const safeAge = Number.isFinite(input.patientAge)
-          ? Math.max(0, Math.min(120, Math.round(input.patientAge)))
-          : 0;
-
         lastOp = OperationType.WRITE;
         lastPath = `slot_locks+appointments/${appointmentId}`;
-
-        tx.set(lockRef, {
-          doctorId: input.doctor.doctorId,
-          date: input.date,
-          slot: input.slot.trim().slice(0, 30),
-          active: true,
-          createdAt: now,
-        });
-
-        const isClinic =
-          (safeMode === 'clinic' || safeMode === 'panchkarma') && Boolean(input.clinic);
-        const rawDriveUrl = (input.driveRecordsUrl || '')
-          .trim()
-          .replace(/^https:\/\//i, 'https://');
-        const safeDriveUrl =
-          rawDriveUrl && rawDriveUrl.startsWith('https://') ? rawDriveUrl.slice(0, 500) : '';
-        const rawClinicalImg = (input.clinicalImageDataUrl || '')
-          .trim()
-          .replace(/^data:image\/(jpeg|jpg|png|webp);base64,/i, (m) => m.toLowerCase());
-        const hasValidClinicalImg =
-          Boolean(rawClinicalImg) &&
-          /^data:image\/(jpeg|jpg|png|webp);base64,/.test(rawClinicalImg) &&
-          rawClinicalImg.length <= 350000;
-        const safeDoctorSlug = /^[a-z0-9-]{2,80}$/.test(input.doctor.slug || '')
-          ? input.doctor.slug
-          : slugifyDoctorName(input.doctor.name || 'ayurveda-doctor');
-
-        const record: Record<string, unknown> = {
-          appointmentId,
-          bookingId,
-          lockId,
-          amountLockId,
-          doctorId: input.doctor.doctorId,
-          doctorName: (input.doctor.name.trim() || 'Doctor').slice(0, 120),
-          doctorSlug: safeDoctorSlug,
-          consultationMode: safeMode,
-          ...(safeMode === 'online' && input.onlineCallType
-            ? { onlineCallType: input.onlineCallType }
-            : {}),
-          clinicName: isClinic ? input.clinic!.name.trim().slice(0, 160) : '',
-          clinicAddress: isClinic ? input.clinic!.address.trim().slice(0, 300) : '',
-          clinicPhone: isClinic ? (input.clinic!.phone || '').trim().slice(0, 40) : '',
-          patientId: input.patientId,
-          patientName: (input.patientName.trim() || 'Patient').slice(0, 120),
-          patientEmail: cleanPatientEmail,
-          patientMobile: (input.patientMobile || cleanWhatsapp).trim().slice(0, 25),
-          whatsappNumber: cleanWhatsapp,
-          messageConsent: true,
-          patientAge: safeAge,
-          patientGender: safeGender,
-          visitType: input.visitType === 'follow_up' ? 'follow_up' : 'new',
-          ...(input.followUpOfAppointmentId?.trim()
-            ? { followUpOfAppointmentId: input.followUpOfAppointmentId.trim().slice(0, 128) }
-            : {}),
-          symptomDuration: (input.symptomDuration || '').trim().slice(0, 120),
-          symptoms: cleanSymptoms,
-          medicalHistory: input.medicalHistory.trim().slice(0, 1000),
-          ...(safeDriveUrl ? { driveRecordsUrl: safeDriveUrl } : {}),
-          ...(hasValidClinicalImg
-            ? {
-                clinicalImageDataUrl: rawClinicalImg,
-                clinicalImageName: (input.clinicalImageName || 'clinical-photo.jpg')
-                  .trim()
-                  .slice(0, 160),
-                clinicalImageUploadedAt: now,
-                clinicalImageExpiresAt: Timestamp.fromMillis(
-                  nowMs + 90 * 24 * 60 * 60 * 1000
-                ),
-              }
-            : {}),
-          consentGiven: true,
-          date: input.date,
-          slot: input.slot.trim().slice(0, 30),
-          status: 'payment_pending' as AppointmentStatus,
-          consultationLink: '',
-          paymentStatus: 'pending',
-          consultationFee: safeConsultationFee,
-          platformFeePct: safePlatformFeePct,
-          platformFee: safePlatformFee,
-          roundUpDiff: safeRoundUpDiff,
-          discountPaise: safeDiscountPaise,
-          discountAmount: safeDiscountAmount,
-          uniquePaise: safeUniquePaise,
-          matchingAmount: safeMatchingAmount,
-          totalPayable: safeTotalPayable,
-          amountPaise: safeAmountPaise,
-          paymentSubmittedAt: now,
-          verificationEmailStatus: 'not_sent',
-          rejectionEmailStatus: 'not_sent',
-          payoutStatus: 'unpaid',
-          payoutAmount: safeConsultationFee,
-          payoutReference: '',
-          payoutDate: '',
-          createdAt: now,
-          updatedAt: now,
-        };
-        if (
-          input.patientHeightCm !== undefined &&
-          Number.isFinite(input.patientHeightCm) &&
-          input.patientHeightCm > 0
-        ) {
-          record.patientHeightCm = Math.max(
-            0,
-            Math.min(300, Math.round(input.patientHeightCm * 10) / 10)
-          );
-        }
-        if (
-          input.patientWeightKg !== undefined &&
-          Number.isFinite(input.patientWeightKg) &&
-          input.patientWeightKg > 0
-        ) {
-          record.patientWeightKg = Math.max(
-            0,
-            Math.min(400, Math.round(input.patientWeightKg * 10) / 10)
-          );
-        }
-        if (
-          input.patientBmi !== undefined &&
-          Number.isFinite(input.patientBmi) &&
-          input.patientBmi > 0
-        ) {
-          record.patientBmi = Math.max(0, Math.min(150, Math.round(input.patientBmi * 10) / 10));
-        }
+        const { lockPayload, record } = buildPayloads(serverTimestamp());
+        tx.set(lockRef, lockPayload);
         tx.set(aptRef, record);
-        return {
-          apt: record as unknown as Appointment,
-          shouldWriteAmountLock,
-          amountLockPayload: {
-            roundedRupees: safeRoundedRupees,
-            paise: safeAmountPaise % 100,
-            amountPaise: safeAmountPaise,
-            discountPaise: safeDiscountPaise,
-            discountAmount: safeDiscountAmount,
-            bookingId,
-            expiresAt,
-          },
-        };
+        return { apt: record as unknown as Appointment, createdNew: true };
       }),
       20000,
       'Submitting your booking timed out. Please check your internet connection and tap "Pay Now" again.'
-    ).then(async ({ apt, shouldWriteAmountLock, amountLockPayload }) => {
-      // Best-effort secondary Firestore amount lock (authoritative lock is Redis on /api/payment-quote).
-      // Kept outside the critical slot_locks+appointments transaction so lock expiry/clock skew
-      // can never block a patient from completing checkout.
-      if (shouldWriteAmountLock && amountLockPayload) {
-        try {
-          await setDoc(amountLockRef, {
-            ...amountLockPayload,
-            createdAt: serverTimestamp(),
-          });
-        } catch {
-          // Non-fatal — server Redis lock already guards unique payable amount
-        }
-      }
-      // Best-effort sync of patient WhatsApp number into their user profile
-      try {
-        await updateDoc(doc(db, 'users', input.patientId), {
-          mobile: cleanWhatsapp,
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        // Non-fatal — appointment already carries the validated WhatsApp number
-      }
-      return apt;
-    });
+    );
+    await runPostCommitBestEffort(result.createdNew);
+    return result.apt;
   } catch (err) {
     if (
       err instanceof Error &&
@@ -2040,8 +2037,63 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
     ) {
       throw err;
     }
-    const rawMsg = err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
-    if (rawMsg.includes('permission') || rawMsg.includes('missing or insufficient')) {
+
+    const rawMsg =
+      err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
+
+    // If runTransaction failed during the atomic write with permission-denied, retry once via
+    // atomic writeBatch (slot_locks disallows non-admin updates, so batch.set(lockRef) still
+    // enforces strict single-booking atomicity while avoiding transaction+existsAfter quirks).
+    if (
+      lastOp === OperationType.WRITE &&
+      (rawMsg.includes('permission') || rawMsg.includes('missing or insufficient'))
+    ) {
+      try {
+        usedBatchFallback = true;
+        const [existingAptSnap, existingLockSnap] = await Promise.all([
+          getDoc(aptRef),
+          getDoc(lockRef),
+        ]);
+        if (existingAptSnap.exists()) {
+          const aptData = existingAptSnap.data() as Appointment;
+          if (aptData.patientId === input.patientId) {
+            await runPostCommitBestEffort(false);
+            return aptData;
+          }
+          throw new Error(
+            'This booking ID has already been submitted. Please go back and request a new payment amount.'
+          );
+        }
+        if (existingLockSnap.exists()) {
+          throw new Error('This slot has just been booked. Please pick another time.');
+        }
+        const { lockPayload, record } = buildPayloads(serverTimestamp());
+        const batch = writeBatch(db);
+        batch.set(lockRef, lockPayload);
+        batch.set(aptRef, record);
+        await withTimeout(
+          batch.commit(),
+          20000,
+          'Submitting your booking timed out. Please check your internet connection and tap "Pay Now" again.'
+        );
+        await runPostCommitBestEffort(true);
+        return record as unknown as Appointment;
+      } catch (batchErr) {
+        if (
+          batchErr instanceof Error &&
+          (batchErr.message.includes('just been booked') ||
+            batchErr.message.includes('already been submitted') ||
+            batchErr.message.includes('timed out'))
+        ) {
+          throw batchErr;
+        }
+        err = batchErr;
+      }
+    }
+
+    const finalMsg =
+      err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
+    if (finalMsg.includes('permission') || finalMsg.includes('missing or insufficient')) {
       try {
         const [userSnap, docSnap] = await Promise.all([
           getDoc(doc(db, 'users', input.patientId)).catch(() => null),
@@ -2061,17 +2113,77 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
             'This doctor is currently unavailable for online booking. Please choose another verified doctor.'
           );
         }
+
+        const { lockPayload, record } = buildPayloads(serverTimestamp());
+        const failedChecks: string[] = [];
+        const isId = (v: unknown) =>
+          typeof v === 'string' && v.length >= 1 && v.length <= 160 && /^[a-zA-Z0-9_-]+$/.test(v);
+        const isSlug = (v: unknown) =>
+          typeof v === 'string' && v.length >= 2 && v.length <= 80 && /^[a-z0-9-]+$/.test(v);
+        const isDateStr = (v: unknown) =>
+          typeof v === 'string' && v.length === 10 && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(v);
+
+        if (tokenEmailVerified !== true) failedChecks.push(`claimVerified=${String(tokenEmailVerified)}`);
+        if (!isId(lockId)) failedChecks.push(`lockId=${lockId}`);
+        if (!isId(lockPayload.doctorId)) failedChecks.push('lockDoctorId');
+        if (!isDateStr(lockPayload.date)) failedChecks.push(`lockDate=${lockPayload.date}`);
+        if (typeof lockPayload.slot !== 'string' || lockPayload.slot.length < 1 || lockPayload.slot.length > 30) {
+          failedChecks.push(`lockSlot=${String(lockPayload.slot)}`);
+        }
+        if (!isId(appointmentId)) failedChecks.push(`aptId=${appointmentId}`);
+        if (!isSlug(record.doctorSlug)) failedChecks.push(`slug=${String(record.doctorSlug)}`);
+        if (typeof record.patientEmail !== 'string' || record.patientEmail.length < 3) failedChecks.push('email');
+        if (typeof record.whatsappNumber !== 'string' || !/^[0-9]{10}$/.test(record.whatsappNumber)) {
+          failedChecks.push('wa');
+        }
+        if (typeof record.symptoms !== 'string' || record.symptoms.length < 2 || record.symptoms.length > 1000) {
+          failedChecks.push('symptoms');
+        }
+        if (typeof record.patientName !== 'string' || record.patientName.length < 1 || record.patientName.length > 120) {
+          failedChecks.push('patientName');
+        }
+        if (typeof record.doctorName !== 'string' || record.doctorName.length < 1 || record.doctorName.length > 120) {
+          failedChecks.push('doctorName');
+        }
+        if (record.patientId !== currentUser.uid) failedChecks.push('patientIdMismatch');
+        if (typeof record.discountAmount !== 'number' || record.discountAmount < 0 || record.discountAmount > 1) {
+          failedChecks.push(`discAmt=${String(record.discountAmount)}`);
+        }
+        if (typeof record.matchingAmount !== 'number' || record.matchingAmount < 0 || record.matchingAmount > 2) {
+          failedChecks.push(`matchAmt=${String(record.matchingAmount)}`);
+        }
+        if (typeof record.platformFee !== 'number' || record.platformFee < 0 || record.platformFee > 25000) {
+          failedChecks.push(`pFee=${String(record.platformFee)}`);
+        }
+        if (typeof record.consultationFee !== 'number' || record.consultationFee < 0 || record.consultationFee > 50000) {
+          failedChecks.push(`fee=${String(record.consultationFee)}`);
+        }
+        if (typeof record.totalPayable !== 'number' || record.totalPayable < 0 || record.totalPayable > 100000) {
+          failedChecks.push(`total=${String(record.totalPayable)}`);
+        }
+
         const diag = [
-          `emailVerified=${String(Boolean(auth.currentUser?.emailVerified))}`,
-          `userBlocked=${String(userBlocked)}`,
+          `claimVerified=${String(tokenEmailVerified)}`,
+          `batchFallback=${String(usedBatchFallback)}`,
+          `lockId=${lockId}`,
+          `docId=${input.doctor.doctorId}`,
+          `slug=${safeDoctorSlug}`,
+          `date=${input.date}`,
+          `slot=${input.slot.trim()}`,
+          `mode=${safeMode}`,
+          `call=${String(record.onlineCallType || 'none')}`,
+          `visit=${String(record.visitType)}`,
+          `fu=${String(Boolean(record.followUpOfAppointmentId))}`,
+          `fee=${String(safeConsultationFee)}`,
+          `pFee=${String(safePlatformFee)}`,
+          `disc=${String(safeDiscountPaise)}`,
+          `amt=${String(safeAmountPaise)}`,
+          `hwb=${String(record.patientHeightCm ?? '-')}/${String(record.patientWeightKg ?? '-')}/${String(record.patientBmi ?? '-')}`,
+          `lens=${String((record.patientName as string).length)}/${String((record.patientEmail as string).length)}/${String((record.symptoms as string).length)}/${String((record.medicalHistory as string).length)}`,
+          `userDoc=${String(Boolean(userSnap?.exists()))}`,
           `docStatus=${docStatus}`,
           `docBlocked=${String(docBlocked)}`,
-          `hasImg=${String(Boolean(input.clinicalImageDataUrl?.trim()))}`,
-          `hasDrive=${String(Boolean(input.driveRecordsUrl?.trim()))}`,
-          `mode=${safeMode}`,
-          `slotLen=${String(input.slot.trim().length)}`,
-          `waLen=${String(cleanWhatsapp.length)}`,
-          `amt=${String(Math.round(Number(quote.amountPaise) || 0))}`,
+          `checks=${failedChecks.length ? failedChecks.join('|') : 'all_ok'}`,
         ].join(', ');
         lastPath = `${lastPath} [${diag}]`;
       } catch (diagErr) {
