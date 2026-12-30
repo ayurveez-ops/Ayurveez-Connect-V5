@@ -1398,6 +1398,7 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     match /appointments/{appointmentId} {
       allow get: if isSignedIn() && isValidId(appointmentId) && (
+        (isVerified() && resource == null) ||
         existing().patientId == request.auth.uid ||
         (existing().doctorId == request.auth.uid && isApprovedDoctor(request.auth.uid)) ||
         isDoctorTeamMemberWithPerm(existing().doctorId, 'queue') ||

@@ -115,7 +115,7 @@ function formatBookingError(err: unknown): string {
     return 'Network connection interrupted while starting checkout. Please check your internet and click "Pay Now" again.';
   }
   if (lower.includes('missing or insufficient permissions') || lower.includes('permission-denied')) {
-    return 'Your payment quote or session could not be verified. Please refresh your booking step and try again, or contact ayurveez@gmail.com.';
+    return 'Unable to confirm your booking permissions right now. Please sign out and sign in again with your verified Google account, then click "Pay Now" again (or contact ayurveez@gmail.com).';
   }
   if (lower.includes('timed out')) {
     return 'Checkout request took too long. Please check your connection and click "Pay Now" again.';
