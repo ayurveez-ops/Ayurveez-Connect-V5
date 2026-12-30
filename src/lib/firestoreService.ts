@@ -1781,7 +1781,11 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
         if (existingApt.exists()) {
           const aptData = existingApt.data() as Appointment;
           if (aptData.patientId === input.patientId) {
-            return aptData;
+            return {
+              apt: aptData,
+              shouldWriteAmountLock: false,
+              amountLockPayload: null,
+            };
           }
           throw new Error(
             'This booking ID has already been submitted. Please go back and request a new payment amount.'
@@ -1859,7 +1863,7 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
           : 0;
 
         lastOp = OperationType.WRITE;
-        lastPath = `slot_locks+amount_locks+appointments/${appointmentId}`;
+        lastPath = `slot_locks+appointments/${appointmentId}`;
 
         tx.set(lockRef, {
           doctorId: input.doctor.doctorId,
@@ -1869,29 +1873,23 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
           createdAt: now,
         });
 
-        if (shouldWriteAmountLock) {
-          tx.set(amountLockRef, {
-            roundedRupees: safeRoundedRupees,
-            paise: safeAmountPaise % 100,
-            amountPaise: safeAmountPaise,
-            discountPaise: safeDiscountPaise,
-            discountAmount: safeDiscountAmount,
-            bookingId,
-            expiresAt,
-            createdAt: now,
-          });
-        }
-
         const isClinic =
           (safeMode === 'clinic' || safeMode === 'panchkarma') && Boolean(input.clinic);
-        const rawDriveUrl = (input.driveRecordsUrl || '').trim();
+        const rawDriveUrl = (input.driveRecordsUrl || '')
+          .trim()
+          .replace(/^https:\/\//i, 'https://');
         const safeDriveUrl =
-          rawDriveUrl && /^https:\/\//i.test(rawDriveUrl) ? rawDriveUrl.slice(0, 500) : '';
-        const rawClinicalImg = (input.clinicalImageDataUrl || '').trim();
+          rawDriveUrl && rawDriveUrl.startsWith('https://') ? rawDriveUrl.slice(0, 500) : '';
+        const rawClinicalImg = (input.clinicalImageDataUrl || '')
+          .trim()
+          .replace(/^data:image\/(jpeg|jpg|png|webp);base64,/i, (m) => m.toLowerCase());
         const hasValidClinicalImg =
           Boolean(rawClinicalImg) &&
-          /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(rawClinicalImg) &&
+          /^data:image\/(jpeg|jpg|png|webp);base64,/.test(rawClinicalImg) &&
           rawClinicalImg.length <= 350000;
+        const safeDoctorSlug = /^[a-z0-9-]{2,80}$/.test(input.doctor.slug || '')
+          ? input.doctor.slug
+          : slugifyDoctorName(input.doctor.name || 'ayurveda-doctor');
 
         const record: Record<string, unknown> = {
           appointmentId,
@@ -1900,7 +1898,7 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
           amountLockId,
           doctorId: input.doctor.doctorId,
           doctorName: (input.doctor.name.trim() || 'Doctor').slice(0, 120),
-          doctorSlug: input.doctor.slug,
+          doctorSlug: safeDoctorSlug,
           consultationMode: safeMode,
           ...(safeMode === 'online' && input.onlineCallType
             ? { onlineCallType: input.onlineCallType }
@@ -1990,11 +1988,36 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
           record.patientBmi = Math.max(0, Math.min(150, Math.round(input.patientBmi * 10) / 10));
         }
         tx.set(aptRef, record);
-        return record as unknown as Appointment;
+        return {
+          apt: record as unknown as Appointment,
+          shouldWriteAmountLock,
+          amountLockPayload: {
+            roundedRupees: safeRoundedRupees,
+            paise: safeAmountPaise % 100,
+            amountPaise: safeAmountPaise,
+            discountPaise: safeDiscountPaise,
+            discountAmount: safeDiscountAmount,
+            bookingId,
+            expiresAt,
+          },
+        };
       }),
       20000,
       'Submitting your booking timed out. Please check your internet connection and tap "Pay Now" again.'
-    ).then(async (apt) => {
+    ).then(async ({ apt, shouldWriteAmountLock, amountLockPayload }) => {
+      // Best-effort secondary Firestore amount lock (authoritative lock is Redis on /api/payment-quote).
+      // Kept outside the critical slot_locks+appointments transaction so lock expiry/clock skew
+      // can never block a patient from completing checkout.
+      if (shouldWriteAmountLock && amountLockPayload) {
+        try {
+          await setDoc(amountLockRef, {
+            ...amountLockPayload,
+            createdAt: serverTimestamp(),
+          });
+        } catch {
+          // Non-fatal — server Redis lock already guards unique payable amount
+        }
+      }
       // Best-effort sync of patient WhatsApp number into their user profile
       try {
         await updateDoc(doc(db, 'users', input.patientId), {
@@ -2016,6 +2039,50 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
         err.message.includes('timed out'))
     ) {
       throw err;
+    }
+    const rawMsg = err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
+    if (rawMsg.includes('permission') || rawMsg.includes('missing or insufficient')) {
+      try {
+        const [userSnap, docSnap] = await Promise.all([
+          getDoc(doc(db, 'users', input.patientId)).catch(() => null),
+          getDoc(doc(db, 'doctors', input.doctor.doctorId)).catch(() => null),
+        ]);
+        const userBlocked = userSnap?.exists() ? userSnap.data()?.blocked === true : false;
+        const docExists = docSnap?.exists() === true;
+        const docStatus = docExists ? String(docSnap?.data()?.approvalStatus || '') : 'missing';
+        const docBlocked = docExists ? docSnap?.data()?.blocked === true : false;
+        if (userBlocked) {
+          throw new Error(
+            'Your account is currently restricted from booking appointments. Please contact ayurveez@gmail.com.'
+          );
+        }
+        if (!docExists || docStatus !== 'approved' || docBlocked) {
+          throw new Error(
+            'This doctor is currently unavailable for online booking. Please choose another verified doctor.'
+          );
+        }
+        const diag = [
+          `emailVerified=${String(Boolean(auth.currentUser?.emailVerified))}`,
+          `userBlocked=${String(userBlocked)}`,
+          `docStatus=${docStatus}`,
+          `docBlocked=${String(docBlocked)}`,
+          `hasImg=${String(Boolean(input.clinicalImageDataUrl?.trim()))}`,
+          `hasDrive=${String(Boolean(input.driveRecordsUrl?.trim()))}`,
+          `mode=${safeMode}`,
+          `slotLen=${String(input.slot.trim().length)}`,
+          `waLen=${String(cleanWhatsapp.length)}`,
+          `amt=${String(Math.round(Number(quote.amountPaise) || 0))}`,
+        ].join(', ');
+        lastPath = `${lastPath} [${diag}]`;
+      } catch (diagErr) {
+        if (
+          diagErr instanceof Error &&
+          (diagErr.message.includes('restricted from booking') ||
+            diagErr.message.includes('unavailable for online booking'))
+        ) {
+          throw diagErr;
+        }
+      }
     }
     handleFirestoreError(err, lastOp, lastPath);
   }
