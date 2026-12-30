@@ -1405,11 +1405,48 @@ export async function requestServerPaymentQuote(input: {
       excludeAmountPaise,
     }),
   });
-  const data = (await res.json().catch(() => ({}))) as Partial<PaymentQuote> & { error?: string };
-  if (!res.ok || !data.bookingId || !data.quoteToken) {
-    throw new Error(data.error || 'Could not calculate payment amount from server.');
+  const data = await parseApiJsonResponse<Partial<PaymentQuote> & { error?: string }>(res);
+  if (!res.ok || !data.payload.bookingId || !data.payload.quoteToken) {
+    throw new Error(
+      data.payload.error ||
+        data.errorDetail ||
+        `Could not calculate payment amount from server (HTTP ${res.status}).`
+    );
   }
-  return data as PaymentQuote;
+  return data.payload as PaymentQuote;
+}
+
+async function parseApiJsonResponse<T extends Record<string, unknown>>(
+  res: Response
+): Promise<{ payload: T; errorDetail?: string }> {
+  const rawText = await res.text().catch(() => '');
+  if (!rawText.trim()) {
+    return {
+      payload: {} as T,
+      errorDetail: res.ok
+        ? undefined
+        : `Server returned an empty response (HTTP ${res.status}). Check Vercel Function logs and environment variables.`,
+    };
+  }
+  try {
+    const parsed = JSON.parse(rawText);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { payload: parsed as T };
+    }
+    return { payload: {} as T };
+  } catch {
+    const compact = rawText
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 180);
+    return {
+      payload: {} as T,
+      errorDetail: `Server API error (HTTP ${res.status}): ${
+        compact || 'Unexpected non-JSON response from server.'
+      }`,
+    };
+  }
 }
 
 export async function verifyServerPaymentQuote(quoteToken: string): Promise<boolean> {
@@ -1482,11 +1519,12 @@ export async function createYoupiPaymentSession(input: {
     },
     body: JSON.stringify(input),
   });
-  const data = (await res.json().catch(() => ({}))) as Partial<YoupiPaymentSession> & {
-    error?: string;
-  };
+  const parsed = await parseApiJsonResponse<Partial<YoupiPaymentSession> & { error?: string }>(res);
+  const data = parsed.payload;
   if (!res.ok) {
-    throw new Error(data.error || 'Could not start YouPI-PG payment session.');
+    throw new Error(
+      data.error || parsed.errorDetail || `Could not start YouPI-PG payment session (HTTP ${res.status}).`
+    );
   }
   return {
     configured: Boolean(data.configured),
@@ -2637,11 +2675,15 @@ export async function requestAiSuggestion(input: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
+  const parsed = await parseApiJsonResponse<Record<string, unknown> & { error?: string }>(res);
   if (!res.ok) {
-    const errData = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(errData.error || 'Could not load sample AI suggestion.');
+    throw new Error(
+      parsed.payload.error ||
+        parsed.errorDetail ||
+        `Could not load sample AI suggestion (HTTP ${res.status}).`
+    );
   }
-  return (await res.json()) as AiSuggestionDraft;
+  return parsed.payload as unknown as AiSuggestionDraft;
 }
 
 export async function triggerPrescriptionEmail(

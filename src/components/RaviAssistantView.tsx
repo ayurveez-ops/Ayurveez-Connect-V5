@@ -360,6 +360,7 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
   const [clinicalImageError, setClinicalImageError] = useState<string | null>(null);
   const [clinicalImageAnalysis, setClinicalImageAnalysis] =
     useState<ClinicalImageAnalysisResult | null>(null);
+  const [imageQuestionAnswers, setImageQuestionAnswers] = useState<Record<number, string>>({});
 
   const [diseaseInput, setDiseaseInput] = useState(
     savedMedicsDraft.diseaseInput ?? (isCheckupMode ? '' : 'Amavata (Rheumatoid Arthritis)')
@@ -1011,6 +1012,7 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
     setClinicalImageUploading(true);
     setClinicalImageError(null);
     setClinicalImageAnalysis(null);
+    setImageQuestionAnswers({});
     try {
       const compressed = await compressClinicalImageFile(file);
       setClinicalImageDataUrl(compressed.dataUrl);
@@ -1029,6 +1031,7 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
     if (!clinicalImageDataUrl) return;
     setClinicalImageAnalyzing(true);
     setClinicalImageError(null);
+    setImageQuestionAnswers({});
     try {
       const result = await analyzeClinicalImage({
         imageDataUrl: clinicalImageDataUrl,
@@ -1050,6 +1053,59 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
     } finally {
       setClinicalImageAnalyzing(false);
     }
+  };
+
+  const getAnsweredImageQAs = (): DiagnosticQAHistoryItem[] => {
+    if (!clinicalImageAnalysis?.questionsToConfirm?.length) return [];
+    const items: DiagnosticQAHistoryItem[] = [];
+    clinicalImageAnalysis.questionsToConfirm.forEach((question: string, idx: number) => {
+      const answer = (imageQuestionAnswers[idx] || '').trim();
+      if (answer) {
+        items.push({
+          round: idx + 1,
+          question,
+          answer,
+          pathy: 'both',
+          purpose: 'Clinical image visual differential confirmation',
+        });
+      }
+    });
+    return items;
+  };
+
+  const getImageClinicalSummaryNote = (): string => {
+    if (!clinicalImageAnalysis) return '';
+    const parts: string[] = [];
+    const imp = clinicalImageAnalysis.primaryImpression;
+    if (imp?.conditionName) {
+      parts.push(
+        `Clinical Image AI Visual Impression (${imp.confidencePercent}%): ${imp.conditionName}` +
+          (imp.ayurvedicName ? ` | Ayurveda: ${imp.ayurvedicName}` : '') +
+          (imp.modernName ? ` | Modern: ${imp.modernName}` : '')
+      );
+    }
+    if (clinicalImageAnalysis.visualFindings.length > 0) {
+      parts.push(`Observed Visual Findings: ${clinicalImageAnalysis.visualFindings.join('; ')}`);
+    }
+    if (clinicalImageAnalysis.symptomCorrelation) {
+      parts.push(`Image-Symptom Correlation: ${clinicalImageAnalysis.symptomCorrelation}`);
+    }
+    return parts.join('\n');
+  };
+
+  const mergeImageQAsWithHistory = (
+    baseHistory: DiagnosticQAHistoryItem[]
+  ): DiagnosticQAHistoryItem[] => {
+    const imgQAs = getAnsweredImageQAs();
+    if (imgQAs.length === 0) return baseHistory;
+    const merged: DiagnosticQAHistoryItem[] = [...imgQAs];
+    for (const item of baseHistory) {
+      const qNorm = item.question.trim().toLowerCase();
+      if (!merged.some((m) => m.question.trim().toLowerCase() === qNorm)) {
+        merged.push(item);
+      }
+    }
+    return merged;
   };
 
   const initializeChecksFromResult = (res: MedicalAnalysisResult) => {
@@ -1225,6 +1281,10 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
       ? `${patientPrakriti}${patientAgni ? ` (Agni: ${patientAgni}${patientKostha ? `, Kostha: ${patientKostha}` : ''})` : ''}`
       : undefined;
 
+    const imgNote = getImageClinicalSummaryNote();
+    const interviewNotes = [notesInput.trim(), imgNote].filter(Boolean).join('\n');
+    const mergedHistoryToSend = mergeImageQAsWithHistory(historyToSend);
+
     const resp = await runAdaptiveDiagnosticInterview({
       patientAge: patientAge ? Number(patientAge) || patientAge : undefined,
       patientGender: patientGender || undefined,
@@ -1234,10 +1294,10 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
       symptoms: symptomsInput.trim() || undefined,
       diseaseHint: diseaseInput.trim() || undefined,
       duration: durationInput.trim() || undefined,
-      notes: notesInput.trim() || undefined,
+      notes: interviewNotes || undefined,
       pathyMode: targetPathy,
       language: targetLanguage,
-      qaHistory: historyToSend,
+      qaHistory: mergedHistoryToSend,
       round: targetRound,
       oneByOne: false,
       forceFreshAI,
@@ -1287,8 +1347,9 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
   };
 
   const handleExecuteMedicsSearch = async () => {
-    if (!diseaseInput.trim() && !symptomsInput.trim()) {
-      showNotice('error', 'Enter symptoms or a suspected disease name before analyzing.');
+    const answeredImageQAs = getAnsweredImageQAs();
+    if (!diseaseInput.trim() && !symptomsInput.trim() && !clinicalImageAnalysis) {
+      showNotice('error', 'Enter symptoms, a suspected disease name, or analyze a clinical image first.');
       return;
     }
     setNotice(null);
@@ -1303,8 +1364,10 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
     setShowAnsweredHistory(false);
 
     try {
-      if (diagnosticEntryMode === 'skip') {
-        await finalizeDiagnosisToPage([]);
+      // If doctor answered the Image AI confirmation questions (or selected Skip Questionnaire),
+      // generate the final integrated diagnosis directly using Image findings + Q&A answers + Suspected Diagnosis.
+      if (diagnosticEntryMode === 'skip' || answeredImageQAs.length > 0) {
+        await finalizeDiagnosisToPage(answeredImageQAs);
         return;
       }
       await startOrRefreshInterview(pathyMode, 1, [], true);
@@ -1421,10 +1484,13 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
       ? `${patientPrakriti}${patientAgni ? ` (Agni: ${patientAgni}${patientKostha ? `, Kostha: ${patientKostha}` : ''})` : ''}`
       : undefined;
 
+    const mergedQA = mergeImageQAsWithHistory(qaHistoryToUse);
+    const imgSummaryNote = getImageClinicalSummaryNote();
     const combinedNotes = [
       notesInput.trim(),
-      qaHistoryToUse.length > 0
-        ? `Diagnostic Interview (${pathyMode.toUpperCase()}): ${qaHistoryToUse
+      imgSummaryNote,
+      mergedQA.length > 0
+        ? `Diagnostic Interview (${pathyMode.toUpperCase()}): ${mergedQA
             .map((a) => `[${a.pathy || pathyMode}] ${a.question} -> ${a.answer}`)
             .join(' | ')}`
         : '',
@@ -1434,6 +1500,7 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
 
     const candidateHint =
       diseaseInput.trim() ||
+      clinicalImageAnalysis?.primaryImpression?.conditionName ||
       (primaryCandidate?.name && primaryCandidate?.typeOrSubtype
         ? `${primaryCandidate.name} — ${primaryCandidate.typeOrSubtype}`
         : primaryCandidate?.name || '');
@@ -1442,7 +1509,8 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
       const matchedPreset = candidateHint ? findMatchingPresetId(candidateHint) : '';
       const canResolveInstantly =
         Boolean(matchedPreset) &&
-        qaHistoryToUse.length === 0 &&
+        !clinicalImageAnalysis &&
+        mergedQA.length === 0 &&
         (diagnosticEntryMode === 'skip' || Boolean(diseaseInput.trim()));
 
       const res = canResolveInstantly
@@ -1474,8 +1542,8 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
             duration: durationInput.trim() || undefined,
             notes: combinedNotes || undefined,
             pathyMode,
-            qaHistory: qaHistoryToUse,
-            prashnaAnswers: qaHistoryToUse.map((x) => ({ question: x.question, answer: x.answer })),
+            qaHistory: mergedQA,
+            prashnaAnswers: mergedQA.map((x) => ({ question: x.question, answer: x.answer })),
           });
 
       setMedicsResult(res);
@@ -1542,11 +1610,13 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
       setHasTriggeredDiagnosis(true);
       setWorkspaceStep('diagnosis');
       setPrashnaRefreshedBanner(
-        qaHistoryToUse.length > 0
-          ? `Confirmed diagnosis from ${qaHistoryToUse.length} interview answer(s) (${
-              pathyMode === 'both' ? 'Ayurveda + Allopathy' : pathyMode
-            }): ${confirmedTitle}`
-          : `Diagnosis generated directly from presenting complaints: ${confirmedTitle}`
+        mergedQA.length > 0
+          ? `Confirmed final diagnosis from ${mergedQA.length} patient answer(s)${
+              clinicalImageAnalysis ? ' + clinical image analysis' : ''
+            } (${pathyMode === 'both' ? 'Ayurveda + Allopathy' : pathyMode}): ${confirmedTitle}`
+          : `Diagnosis generated directly from presenting complaints${
+              clinicalImageAnalysis ? ' + clinical image analysis' : ''
+            }: ${confirmedTitle}`
       );
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (e: unknown) {
@@ -2692,6 +2762,7 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                       setClinicalImageName('');
                       setClinicalImageExpiresAt(undefined);
                       setClinicalImageAnalysis(null);
+                      setImageQuestionAnswers({});
                       setClinicalImageError(null);
                     }}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold cursor-pointer"
@@ -2826,18 +2897,72 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                     </div>
                   )}
 
-                  {clinicalImageAnalysis.questionsToConfirm.length > 0 && (
-                    <div className="space-y-1">
-                      <div className="text-[10.5px] font-bold uppercase tracking-wider text-[#355248]">
-                        Questions to Ask Patient
+                  {clinicalImageAnalysis.questionsToConfirm.length > 0 && (() => {
+                    const totalQs = clinicalImageAnalysis.questionsToConfirm.length;
+                    const answeredCount = clinicalImageAnalysis.questionsToConfirm.filter(
+                      (_: string, i: number) => (imageQuestionAnswers[i] || '').trim().length > 0
+                    ).length;
+                    return (
+                      <div className="space-y-2.5 pt-1 border-t border-[#E4D9BE]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-[10.5px] font-bold uppercase tracking-wider text-[#0D3B2E]">
+                            Questions to Ask Patient (Fill Answers for Final Diagnosis)
+                          </div>
+                          <span className="text-[10.5px] font-semibold text-[#1B6650] tabular-nums">
+                            {answeredCount} / {totalQs} answered
+                          </span>
+                        </div>
+                        <div className="space-y-2">
+                          {clinicalImageAnalysis.questionsToConfirm.map((q: string, idx: number) => {
+                            const currentAns = imageQuestionAnswers[idx] || '';
+                            const isAnswered = currentAns.trim().length > 0;
+                            return (
+                              <div
+                                key={idx}
+                                className={`p-2.5 rounded-xl border transition-colors space-y-1.5 ${
+                                  isAnswered
+                                    ? 'bg-[#EEF5F1]/70 border-[#1B6650]/40'
+                                    : 'bg-[#FAF6EE] border-[#E4D9BE]'
+                                }`}
+                              >
+                                <label
+                                  htmlFor={`img-ai-q-${idx}`}
+                                  className="flex items-start gap-2 text-[11.5px] font-semibold text-[#0D3B2E] leading-snug"
+                                >
+                                  <span className="shrink-0 w-5 h-5 rounded-md bg-[#0D3B2E] text-[#FAF6EE] text-[10px] font-bold flex items-center justify-center mt-0.5 tabular-nums">
+                                    Q{idx + 1}
+                                  </span>
+                                  <span className="flex-1 min-w-0">{q}</span>
+                                  {isAnswered && (
+                                    <CheckCircle2 className="w-4 h-4 text-[#1B6650] shrink-0 mt-0.5" />
+                                  )}
+                                </label>
+                                <textarea
+                                  id={`img-ai-q-${idx}`}
+                                  rows={2}
+                                  value={currentAns}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setImageQuestionAnswers((prev) => ({
+                                      ...prev,
+                                      [idx]: val,
+                                    }));
+                                  }}
+                                  placeholder="Type patient's answer here..."
+                                  className="w-full px-3 py-2 rounded-lg bg-white border border-[#E4D9BE] text-xs text-[#102A22] placeholder-[#4A645B]/55 leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
+                                />
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <p className="text-[10.5px] text-[#355248] leading-snug">
+                          Enter the patient&apos;s answers above, confirm or edit{' '}
+                          <strong>Disease / Vyadhi Name or Suspected Diagnosis</strong>, then click{' '}
+                          <strong>Diagnose by AI</strong> below to generate the final diagnosis.
+                        </p>
                       </div>
-                      <ul className="list-disc list-inside text-[11px] text-[#2C4A3F] space-y-0.5">
-                        {clinicalImageAnalysis.questionsToConfirm.map((q, idx) => (
-                          <li key={idx}>{q}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   {clinicalImageAnalysis.recommendedInvestigations.length > 0 && (
                     <div className="text-[11px] text-[#2C4A3F]">
@@ -2965,27 +3090,35 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
               disabled={isSearchingMedics}
               className="w-full py-3 px-4 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] font-semibold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-60"
             >
-              {isSearchingMedics ? (
-                <>
-                  <RefreshCw className="w-4 h-4 animate-spin text-[#D8B45F]" />
-                  <span>
-                    {diagnosticEntryMode === 'skip'
-                      ? 'Diagnosing directly via AI...'
-                      : questionnaireLanguage === 'hi'
-                        ? 'प्रश्न तैयार हो रहे हैं...'
-                        : 'Preparing AI Questions...'}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-4 h-4 text-[#D8B45F]" />
-                  <span>
-                    {diagnosticEntryMode === 'skip'
-                      ? 'Diagnose by AI (Direct)'
-                      : `Diagnose by AI (${questionnaireLanguage === 'hi' ? 'हिंदी' : 'ENG'})`}
-                  </span>
-                </>
-              )}
+              {(() => {
+                const answeredImageQACount = getAnsweredImageQAs().length;
+                if (isSearchingMedics) {
+                  return (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin text-[#D8B45F]" />
+                      <span>
+                        {diagnosticEntryMode === 'skip' || answeredImageQACount > 0
+                          ? 'Generating Final Diagnosis...'
+                          : questionnaireLanguage === 'hi'
+                            ? 'प्रश्न तैयार हो रहे हैं...'
+                            : 'Preparing AI Questions...'}
+                      </span>
+                    </>
+                  );
+                }
+                return (
+                  <>
+                    <Sparkles className="w-4 h-4 text-[#D8B45F]" />
+                    <span>
+                      {answeredImageQACount > 0
+                        ? `Diagnose by AI (Final · ${answeredImageQACount} Image Q&A)`
+                        : diagnosticEntryMode === 'skip'
+                          ? 'Diagnose by AI (Direct)'
+                          : `Diagnose by AI (${questionnaireLanguage === 'hi' ? 'हिंदी' : 'ENG'})`}
+                    </span>
+                  </>
+                );
+              })()}
             </button>
           </div>
 

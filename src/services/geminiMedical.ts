@@ -3138,7 +3138,30 @@ export async function analyzeClinicalImage(
     body: JSON.stringify(req),
   });
 
-  const data = await res.json().catch(() => null);
+  const rawText = await res.text().catch(() => '');
+  let data: { error?: string; analysis?: Record<string, unknown>; text?: string } | null = null;
+  if (rawText.trim()) {
+    try {
+      data = JSON.parse(rawText) as {
+        error?: string;
+        analysis?: Record<string, unknown>;
+        text?: string;
+      };
+    } catch {
+      const compact = rawText
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 180);
+      if (!res.ok) {
+        throw new Error(
+          `Could not analyze clinical image (HTTP ${res.status}): ${
+            compact || 'Unexpected non-JSON response from server.'
+          }`
+        );
+      }
+    }
+  }
   if (!res.ok) {
     throw new Error(
       data?.error || `Could not analyze clinical image (HTTP ${res.status}).`

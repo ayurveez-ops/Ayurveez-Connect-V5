@@ -633,6 +633,7 @@ export async function handlePaymentQuote(req: ApiRequest, res: ApiResponse): Pro
         const aptRes = await fetch(aptUrl, {
           method: 'GET',
           headers: { Authorization: authHeader },
+          signal: AbortSignal.timeout(8000),
         }).catch(() => null);
         if (aptRes && aptRes.ok) {
           const aptJson = (await aptRes.json().catch(() => ({}))) as {
@@ -774,7 +775,12 @@ export async function handlePaymentQuote(req: ApiRequest, res: ApiResponse): Pro
     const message =
       error instanceof Error ? error.message : 'Unable to calculate payment amount.';
     console.error('[payment-quote] Failed:', message);
-    const status = message.includes('Redis') || message.includes('PAYMENT_QUOTE_SECRET') ? 503 : 500;
+    const status =
+      message.includes('Redis') ||
+      message.includes('UPSTASH_REDIS') ||
+      message.includes('PAYMENT_QUOTE_SECRET')
+        ? 503
+        : 500;
     sendJson(res, status, { error: message });
   }
 }

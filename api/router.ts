@@ -29,11 +29,31 @@ function resolveApiPath(req: ApiRequest): string {
     return `/api/${fromQuery.join('/').replace(/^\/+/, '').replace(/\/+$/, '')}`;
   }
   const raw = req.originalUrl || req.url || '';
-  const pathname = raw.split('?')[0] || '';
-  return pathname.replace(/\/+$/, '') || '/api';
+  try {
+    const parsedUrl = new URL(raw, 'http://localhost');
+    const urlPathParam = parsedUrl.searchParams.get('__path');
+    if (urlPathParam && urlPathParam.trim()) {
+      return `/api/${urlPathParam.replace(/^\/+/, '').replace(/\/+$/, '')}`;
+    }
+    const urlAll = parsedUrl.searchParams.getAll('__path');
+    if (urlAll.length > 0) {
+      return `/api/${urlAll.join('/').replace(/^\/+/, '').replace(/\/+$/, '')}`;
+    }
+    const pathname = parsedUrl.pathname || '';
+    return pathname.replace(/\/+$/, '') || '/api';
+  } catch {
+    const pathname = raw.split('?')[0] || '';
+    return pathname.replace(/\/+$/, '') || '/api';
+  }
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
+  if ((req.method || '').toUpperCase() === 'OPTIONS') {
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
+
   const pathname = resolveApiPath(req);
 
   try {

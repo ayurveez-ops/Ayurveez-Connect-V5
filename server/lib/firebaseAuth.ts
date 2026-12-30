@@ -2,6 +2,7 @@ import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { getHeader, type ApiRequest } from './http.js';
 
 export const ADMIN_EMAIL = 'ayurveez@gmail.com';
@@ -12,6 +13,30 @@ export interface FirebaseClientConfig {
 }
 
 let cachedCfg: FirebaseClientConfig | null = null;
+
+function readConfigFromDisk(): Partial<FirebaseClientConfig> | null {
+  const candidates: string[] = [path.join(process.cwd(), 'firebase-applet-config.json')];
+  try {
+    const thisDir = path.dirname(fileURLToPath(import.meta.url));
+    candidates.push(
+      path.resolve(thisDir, '../../firebase-applet-config.json'),
+      path.resolve(thisDir, '../firebase-applet-config.json')
+    );
+  } catch {
+    // ignore if import.meta.url is unavailable
+  }
+
+  for (const cfgPath of candidates) {
+    try {
+      if (!fs.existsSync(cfgPath)) continue;
+      const raw = fs.readFileSync(cfgPath, 'utf8');
+      return JSON.parse(raw) as Partial<FirebaseClientConfig>;
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
 
 export function getFirebaseConfig(): FirebaseClientConfig {
   if (cachedCfg) return cachedCfg;
@@ -26,19 +51,17 @@ export function getFirebaseConfig(): FirebaseClientConfig {
     return cachedCfg;
   }
 
-  try {
-    const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
-    const raw = fs.readFileSync(cfgPath, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<FirebaseClientConfig>;
+  const parsed = readConfigFromDisk();
+  if (parsed) {
     cachedCfg = {
       projectId: String(parsed.projectId || '').trim(),
       firestoreDatabaseId: String(parsed.firestoreDatabaseId || '(default)').trim(),
     };
     return cachedCfg;
-  } catch {
-    cachedCfg = { projectId: '', firestoreDatabaseId: '(default)' };
-    return cachedCfg;
   }
+
+  cachedCfg = { projectId: '', firestoreDatabaseId: '(default)' };
+  return cachedCfg;
 }
 
 function getAdminAuthApp() {
@@ -107,7 +130,10 @@ export async function fetchPublicFirestoreDoc(
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     cfg.projectId
   )}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents/${collectionPath}`;
-  const res = await fetch(url, { method: 'GET' });
+  const res = await fetch(url, {
+    method: 'GET',
+    signal: AbortSignal.timeout(8000),
+  });
   if (res.status === 404) return null;
   if (!res.ok) {
     throw new Error(`Could not read public Firestore record (${res.status}).`);

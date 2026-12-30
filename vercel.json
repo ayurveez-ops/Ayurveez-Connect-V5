@@ -6,17 +6,25 @@
   "functions": {
     "api/router.ts": {
       "maxDuration": 30,
-      "includeFiles": "firebase-applet-config.json"
+      "includeFiles": "{firebase-applet-config.json,server/lib/**}"
     },
     "api/youpi/webhook.ts": {
       "maxDuration": 30,
-      "includeFiles": "firebase-applet-config.json"
+      "includeFiles": "{firebase-applet-config.json,server/lib/**}"
     }
   },
   "rewrites": [
     {
-      "source": "/api/((?!youpi/webhook$|router$).*)",
-      "destination": "/api/router?__path=$1"
+      "source": "/api/youpi/webhook",
+      "destination": "/api/youpi/webhook"
+    },
+    {
+      "source": "/api/router",
+      "destination": "/api/router"
+    },
+    {
+      "source": "/api/:path*",
+      "destination": "/api/router?__path=:path*"
     },
     {
       "source": "/dr/:slug",
