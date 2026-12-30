@@ -1,5 +1,5 @@
-import { handleYoupiWebhook } from '../../server/lib/handlers.js';
-import { sendJson, type ApiRequest, type ApiResponse } from '../../server/lib/http.js';
+import { handleYoupiWebhook } from '../lib/handlers.js';
+import { sendJson, type ApiRequest, type ApiResponse } from '../lib/http.js';
 
 export const config = {
   api: {

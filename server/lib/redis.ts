@@ -1,4 +1,4 @@
-import { Redis } from '@upstash/redis';
+import type { Redis } from '@upstash/redis';
 
 export interface YoupiPaymentEvent {
   bookingId: string;
@@ -60,10 +60,11 @@ export function isRedisConfigured(): boolean {
   );
 }
 
-function getRedisClient(): Redis | null {
+async function getRedisClient(): Promise<Redis | null> {
   if (!isRedisConfigured()) return null;
   if (!cachedClient) {
-    cachedClient = new Redis({
+    const { Redis: RedisCtor } = await import('@upstash/redis');
+    cachedClient = new RedisCtor({
       url: (process.env.UPSTASH_REDIS_REST_URL || '').trim(),
       token: (process.env.UPSTASH_REDIS_REST_TOKEN || '').trim(),
     });
@@ -71,8 +72,8 @@ function getRedisClient(): Redis | null {
   return cachedClient;
 }
 
-function ensureStoreAvailable(): Redis | null {
-  const redis = getRedisClient();
+async function ensureStoreAvailable(): Promise<Redis | null> {
+  const redis = await getRedisClient();
   if (redis) return redis;
   if (isServerlessOrProduction()) {
     throw new Error(
@@ -106,7 +107,7 @@ export async function getActiveFinalAmountSet(
   minAmountPaise: number,
   maxAmountPaise: number
 ): Promise<Set<number>> {
-  const redis = ensureStoreAvailable();
+  const redis = await ensureStoreAvailable();
   const active = new Set<number>();
   const start = Math.max(1, Math.floor(minAmountPaise));
   const end = Math.max(start, Math.floor(maxAmountPaise));
@@ -158,7 +159,7 @@ export async function acquireFinalAmountLock(
   bookingId: string,
   expiresAtMs: number
 ): Promise<boolean> {
-  const redis = ensureStoreAvailable();
+  const redis = await ensureStoreAvailable();
   const safeAmt = Math.floor(amountPaise);
   const key = finalAmountLockKey(safeAmt);
   const record: AmountLockRecord = { bookingId, expiresAtMs };
@@ -180,7 +181,7 @@ export async function acquireFinalAmountLock(
 }
 
 export async function saveYoupiEvent(event: YoupiPaymentEvent): Promise<void> {
-  const redis = ensureStoreAvailable();
+  const redis = await ensureStoreAvailable();
   const key = youpiEventKey(event.bookingId);
   if (redis) {
     await redis.set(key, event, { ex: YOUPI_EVENT_TTL_SEC });
@@ -195,7 +196,7 @@ export async function saveYoupiEvent(event: YoupiPaymentEvent): Promise<void> {
 
 export async function listYoupiEvents(limitCount = 100): Promise<YoupiPaymentEvent[]> {
   const safeLimit = Math.max(1, Math.min(200, Math.round(limitCount)));
-  const redis = ensureStoreAvailable();
+  const redis = await ensureStoreAvailable();
   if (redis) {
     const ids = await redis.zrange<string[]>(YOUPI_EVENT_INDEX_KEY, 0, safeLimit - 1, {
       rev: true,
@@ -224,7 +225,7 @@ export async function listYoupiEvents(limitCount = 100): Promise<YoupiPaymentEve
 }
 
 export async function getYoupiEvent(bookingId: string): Promise<YoupiPaymentEvent | null> {
-  const redis = ensureStoreAvailable();
+  const redis = await ensureStoreAvailable();
   const key = youpiEventKey(bookingId);
   if (redis) {
     const val = await redis.get<YoupiPaymentEvent | string | null>(key);
@@ -248,7 +249,7 @@ export async function getYoupiEvent(bookingId: string): Promise<YoupiPaymentEven
 export async function claimWebhookDelivery(deliveryId: string): Promise<boolean> {
   const cleanId = deliveryId.trim().slice(0, 128);
   if (!cleanId) return true;
-  const redis = ensureStoreAvailable();
+  const redis = await ensureStoreAvailable();
   const key = webhookDeliveryKey(cleanId);
   if (redis) {
     const result = await redis.set(key, '1', {
@@ -267,7 +268,7 @@ export async function claimWebhookDelivery(deliveryId: string): Promise<boolean>
 export async function releaseWebhookDelivery(deliveryId: string): Promise<void> {
   const cleanId = deliveryId.trim().slice(0, 128);
   if (!cleanId) return;
-  const redis = ensureStoreAvailable();
+  const redis = await ensureStoreAvailable();
   const key = webhookDeliveryKey(cleanId);
   if (redis) {
     await redis.del(key);
@@ -277,7 +278,7 @@ export async function releaseWebhookDelivery(deliveryId: string): Promise<void> 
 }
 
 export async function hasWelcomeEmailBeenSent(dedupeKey: string): Promise<boolean> {
-  const redis = getRedisClient();
+  const redis = await getRedisClient();
   const key = welcomeKey(dedupeKey);
   if (redis) {
     const val = await redis.get(key);
@@ -287,7 +288,7 @@ export async function hasWelcomeEmailBeenSent(dedupeKey: string): Promise<boolea
 }
 
 export async function markWelcomeEmailSent(dedupeKey: string): Promise<void> {
-  const redis = getRedisClient();
+  const redis = await getRedisClient();
   const key = welcomeKey(dedupeKey);
   if (redis) {
     await redis.set(key, '1', { ex: WELCOME_DEDUPE_TTL_SEC });

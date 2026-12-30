@@ -1,5 +1,4 @@
-import { getApp, getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -7,20 +6,40 @@ import { getHeader, type ApiRequest } from './http.js';
 
 export const ADMIN_EMAIL = 'ayurveez@gmail.com';
 
+const GOOGLE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
 export interface FirebaseClientConfig {
   projectId: string;
   firestoreDatabaseId: string;
 }
 
+export interface DecodedIdToken {
+  uid: string;
+  sub: string;
+  aud: string;
+  iss: string;
+  exp: number;
+  iat: number;
+  auth_time?: number;
+  email?: string;
+  email_verified?: boolean;
+  name?: string;
+  picture?: string;
+  [key: string]: unknown;
+}
+
 let cachedCfg: FirebaseClientConfig | null = null;
+let cachedCerts: { keys: Record<string, string>; expiresAtMs: number } | null = null;
 
 function readConfigFromDisk(): Partial<FirebaseClientConfig> | null {
   const candidates: string[] = [path.join(process.cwd(), 'firebase-applet-config.json')];
   try {
     const thisDir = path.dirname(fileURLToPath(import.meta.url));
     candidates.push(
+      path.resolve(thisDir, '../firebase-applet-config.json'),
       path.resolve(thisDir, '../../firebase-applet-config.json'),
-      path.resolve(thisDir, '../firebase-applet-config.json')
+      path.resolve(thisDir, '../../../firebase-applet-config.json')
     );
   } catch {
     // ignore if import.meta.url is unavailable
@@ -64,31 +83,125 @@ export function getFirebaseConfig(): FirebaseClientConfig {
   return cachedCfg;
 }
 
-function getAdminAuthApp() {
+function decodeBase64UrlJson(segment: string): Record<string, unknown> | null {
   try {
-    const cfg = getFirebaseConfig();
-    if (!cfg.projectId) return null;
-    return getApps().length ? getApp() : initializeApp({ projectId: cfg.projectId });
-  } catch (err) {
-    console.error('[firebaseAuth] Failed to initialize Firebase Admin app:', err);
+    const raw = Buffer.from(segment, 'base64url').toString('utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
     return null;
   }
 }
 
+async function getGoogleSecureTokenCerts(forceRefresh = false): Promise<Record<string, string>> {
+  const nowMs = Date.now();
+  if (!forceRefresh && cachedCerts && cachedCerts.expiresAtMs > nowMs) {
+    return cachedCerts.keys;
+  }
+
+  const res = await fetch(GOOGLE_CERTS_URL, {
+    method: 'GET',
+    signal: AbortSignal.timeout(6000),
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to fetch Firebase public keys (HTTP ${res.status}).`);
+  }
+  const keys = (await res.json()) as Record<string, string>;
+  const cacheControl = res.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Math.min(21600, Math.max(300, Number(maxAgeMatch[1]))) : 3600;
+  cachedCerts = {
+    keys,
+    expiresAtMs: nowMs + maxAgeSec * 1000,
+  };
+  return keys;
+}
+
 /**
- * Verifies a Firebase ID token via public keys only (no IAM / no Admin Firestore).
- * Safe on Firebase Starter Tier and Vercel Serverless Node.js runtime.
+ * Verifies a Firebase Auth ID token using Google's official X.509 public keys
+ * and Node.js built-in RS256 verification (zero native/firebase-admin runtime bloat).
+ */
+async function verifyFirebaseIdToken(
+  token: string,
+  projectId: string
+): Promise<DecodedIdToken | null> {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, signatureB64] = parts;
+  if (!headerB64 || !payloadB64 || !signatureB64) return null;
+
+  const header = decodeBase64UrlJson(headerB64);
+  const payload = decodeBase64UrlJson(payloadB64);
+  if (!header || !payload) return null;
+
+  if (header.alg !== 'RS256') return null;
+  const kid = typeof header.kid === 'string' ? header.kid.trim() : '';
+  if (!kid) return null;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const exp = Number(payload.exp);
+  const iat = Number(payload.iat);
+  const authTime = payload.auth_time !== undefined ? Number(payload.auth_time) : undefined;
+  const sub = typeof payload.sub === 'string' ? payload.sub.trim() : '';
+  const aud = typeof payload.aud === 'string' ? payload.aud.trim() : '';
+  const iss = typeof payload.iss === 'string' ? payload.iss.trim() : '';
+
+  if (!Number.isFinite(exp) || exp <= nowSec) return null;
+  if (!Number.isFinite(iat) || iat > nowSec + 60) return null;
+  if (authTime !== undefined && (!Number.isFinite(authTime) || authTime > nowSec + 60)) {
+    return null;
+  }
+  if (!sub || sub.length > 128) return null;
+  if (aud !== projectId) return null;
+  if (iss !== `https://securetoken.google.com/${projectId}`) return null;
+
+  let certs = await getGoogleSecureTokenCerts(false);
+  let certPem = certs[kid];
+  if (!certPem) {
+    // Handle key rotation once
+    certs = await getGoogleSecureTokenCerts(true);
+    certPem = certs[kid];
+  }
+  if (!certPem) return null;
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`, 'utf8');
+  verifier.end();
+  const signatureBuf = Buffer.from(signatureB64, 'base64url');
+  const isValid = verifier.verify(certPem, signatureBuf);
+  if (!isValid) return null;
+
+  return {
+    ...payload,
+    uid: sub,
+    sub,
+    aud,
+    iss,
+    exp,
+    iat,
+    auth_time: authTime,
+    email: typeof payload.email === 'string' ? payload.email : undefined,
+    email_verified: payload.email_verified === true,
+  };
+}
+
+/**
+ * Verifies a Firebase ID token via Google public keys only (no IAM / no Admin SDK).
+ * Safe and ultra-fast on Firebase Starter Tier and Vercel Serverless Node.js runtime.
  */
 export async function verifyBearerToken(req: ApiRequest): Promise<DecodedIdToken | null> {
   try {
-    const app = getAdminAuthApp();
-    if (!app) return null;
+    const cfg = getFirebaseConfig();
+    if (!cfg.projectId) return null;
     const authHeader = getHeader(req, 'authorization');
     if (!authHeader.startsWith('Bearer ')) return null;
     const token = authHeader.slice(7).trim();
     if (!token) return null;
-    return await getAuth(app).verifyIdToken(token);
-  } catch {
+    return await verifyFirebaseIdToken(token, cfg.projectId);
+  } catch (err) {
+    console.error('[firebaseAuth] Token verification failed:', err);
     return null;
   }
 }

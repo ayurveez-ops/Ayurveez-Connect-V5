@@ -11,14 +11,14 @@ import {
   handleYoupiListEvents,
   handleYoupiStatus,
   handleYoupiWebhook,
-} from '../server/lib/handlers.js';
+} from '../lib/handlers.js';
 import {
   handleGeminiAnalyzeImage,
   handleGeminiDiagnosticInterview,
   handleGeminiMedical,
   handleGeminiShlokaSearch,
-} from '../server/lib/geminiRoutes.js';
-import { sendJson, type ApiRequest, type ApiResponse } from '../server/lib/http.js';
+} from '../lib/geminiRoutes.js';
+import { sendJson, type ApiRequest, type ApiResponse } from '../lib/http.js';
 
 function resolveApiPath(req: ApiRequest): string {
   const fromQuery = req.query?.__path;

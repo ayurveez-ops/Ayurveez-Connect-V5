@@ -1,4 +1,3 @@
-import { GoogleGenAI } from '@google/genai';
 import { verifyBearerToken } from './firebaseAuth.js';
 import {
   enforceMethod,
@@ -14,9 +13,10 @@ const MAX_SHLOKA_QUERY_LENGTH = 240;
 const MAX_IMAGE_BASE64_LENGTH = 4 * 1024 * 1024; // ~3 MB raw base64 max
 const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
-function getGeminiClient(): GoogleGenAI | null {
+async function getGeminiClient() {
   const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
   if (!apiKey) return null;
+  const { GoogleGenAI } = await import('@google/genai');
   return new GoogleGenAI({
     apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
@@ -54,7 +54,7 @@ export async function handleGeminiMedical(req: ApiRequest, res: ApiResponse): Pr
       return;
     }
 
-    const ai = getGeminiClient();
+    const ai = await getGeminiClient();
     if (!ai) {
       sendJson(res, 503, { error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
@@ -103,7 +103,7 @@ export async function handleGeminiShlokaSearch(req: ApiRequest, res: ApiResponse
       return;
     }
 
-    const ai = getGeminiClient();
+    const ai = await getGeminiClient();
     if (!ai) {
       sendJson(res, 503, { error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
@@ -186,7 +186,7 @@ export async function handleGeminiDiagnosticInterview(
       return;
     }
 
-    const ai = getGeminiClient();
+    const ai = await getGeminiClient();
     if (!ai) {
       sendJson(res, 503, { error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
@@ -368,7 +368,7 @@ export async function handleGeminiAnalyzeImage(
       return;
     }
 
-    const ai = getGeminiClient();
+    const ai = await getGeminiClient();
     if (!ai) {
       sendJson(res, 503, { error: 'GEMINI_API_KEY is not configured on the server.' });
       return;

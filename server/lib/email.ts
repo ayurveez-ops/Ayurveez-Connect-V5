@@ -1,7 +1,15 @@
-import nodemailer from 'nodemailer';
 import { ADMIN_EMAIL } from './firebaseAuth.js';
 import { getPublicSiteUrl } from './payments.js';
 import { hasWelcomeEmailBeenSent, markWelcomeEmailSent } from './redis.js';
+
+async function createGmailTransporter(user: string, pass: string) {
+  const mod = await import('nodemailer');
+  const nm = (mod as unknown as { default?: typeof mod }).default ?? mod;
+  return nm.createTransport({
+    service: 'gmail',
+    auth: { user, pass },
+  });
+}
 
 function escapeHtml(raw: string): string {
   return raw
@@ -107,10 +115,7 @@ export async function sendWelcomeEmail(input: {
   </body>
 </html>`;
 
-  const transporter = nodemailer.createTransport({
-    service: 'gmail',
-    auth: { user: smtpUser, pass: smtpPass },
-  });
+  const transporter = await createGmailTransporter(smtpUser, smtpPass);
 
   await transporter.sendMail({
     from: `"Ayurveez Connect" <${smtpFrom}>`,
@@ -477,10 +482,7 @@ export async function sendPrescriptionEmail(
   </body>
 </html>`;
 
-  const transporter = nodemailer.createTransport({
-    service: 'gmail',
-    auth: { user: smtpUser, pass: smtpPass },
-  });
+  const transporter = await createGmailTransporter(smtpUser, smtpPass);
 
   await transporter.sendMail({
     from: `"Ayurveez Connect" <${smtpFrom}>`,
@@ -681,10 +683,7 @@ export async function sendPaymentStatusEmail(input: {
   </body>
 </html>`;
 
-  const transporter = nodemailer.createTransport({
-    service: 'gmail',
-    auth: { user: smtpUser, pass: smtpPass },
-  });
+  const transporter = await createGmailTransporter(smtpUser, smtpPass);
 
   await transporter.sendMail({
     from: `"Ayurveez Connect" <${smtpFrom}>`,
