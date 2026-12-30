@@ -1336,16 +1336,6 @@ export const AdminSettingsPanel: React.FC<AdminSettingsPanelProps> = ({ onSaved 
                         className={`${inputCls} font-mono`}
                       />
                     </div>
-                    <div className="sm:col-span-2">
-                      <label className={labelCls}>Checkout Gateway Base URL</label>
-                      <input
-                        type="url"
-                        maxLength={240}
-                        value={form.gatewayBaseUrl}
-                        onChange={(e) => setForm((p) => ({ ...p, gatewayBaseUrl: e.target.value }))}
-                        className={`${inputCls} font-mono`}
-                      />
-                    </div>
                   </div>
                 )}
               </div>

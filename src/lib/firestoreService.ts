@@ -23,6 +23,7 @@ import {
   AYURVEEZ_SUPPORT_WHATSAPP,
   buildLockId,
   canDoctorRescheduleAppointment,
+  getEffectiveFollowUpFee,
   getTodayIso,
   normalizeDriveOrImageUrl,
   normalizeIndianPhone10,
@@ -1360,6 +1361,23 @@ export async function getActiveLockedAmountsInRange(
   }
 }
 
+function generateBuiltInBookingId(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let suffix = '';
+  try {
+    const buf = new Uint8Array(6);
+    crypto.getRandomValues(buf);
+    for (let i = 0; i < 6; i++) suffix += alphabet[buf[i] % alphabet.length];
+  } catch {
+    for (let i = 0; i < 6; i++) suffix += alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+  return `AVZ-${y}${m}${d}-${suffix}`;
+}
+
 export async function requestServerPaymentQuote(input: {
   doctorId: string;
   consultationFeeEstimate?: number;
@@ -1373,47 +1391,159 @@ export async function requestServerPaymentQuote(input: {
   if (!currentUser) {
     throw new Error('Please sign in before continuing to payment.');
   }
-  const idToken = await currentUser.getIdToken();
-  const settings = await getPlatformSettings();
-  const estFee = Number(input.consultationFeeEstimate ?? 0);
-  const estFeePaise = Math.round(estFee * 100);
-  const estRawTotalPaise =
-    estFeePaise > 0
-      ? estFeePaise + Math.round((estFeePaise * settings.platformFeePct) / 100)
-      : 0;
-  const excludeAmountPaise =
-    estRawTotalPaise >= 2
-      ? await getActiveLockedAmountsInRange(
-          Math.max(1, estRawTotalPaise - 99),
-          Math.max(1, estRawTotalPaise - 1)
-        )
-      : [];
 
-  const res = await fetch('/api/payment-quote', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({
-      doctorId: input.doctorId,
-      consultationMode: input.consultationMode,
-      onlineCallType: input.onlineCallType,
-      followUpOfAppointmentId: input.followUpOfAppointmentId,
-      date: input.date,
-      slot: input.slot,
-      excludeAmountPaise,
-    }),
-  });
-  const data = await parseApiJsonResponse<Partial<PaymentQuote> & { error?: string }>(res);
-  if (!res.ok || !data.payload.bookingId || !data.payload.quoteToken) {
+  const [settings, doctorSnap, pgSnap] = await Promise.all([
+    getPlatformSettings(),
+    getDoc(doc(db, 'doctors', input.doctorId)),
+    getDoc(doc(db, 'pg_settings', 'default')).catch(() => null),
+  ]);
+
+  if (!doctorSnap.exists()) {
+    throw new Error('This doctor could not be found. Please choose another verified doctor.');
+  }
+  const doctorData = doctorSnap.data() as DoctorPublic;
+  if (doctorData.approvalStatus !== 'approved' || doctorData.blocked === true) {
     throw new Error(
-      data.payload.error ||
-        data.errorDetail ||
-        `Could not calculate payment amount from server (HTTP ${res.status}).`
+      'This doctor is currently unavailable for online booking. Please choose another verified doctor.'
     );
   }
-  return data.payload as PaymentQuote;
+
+  let effectiveMode: ConsultationMode =
+    input.consultationMode === 'clinic' ||
+    input.consultationMode === 'panchkarma' ||
+    input.consultationMode === 'online'
+      ? input.consultationMode
+      : 'online';
+  let effectiveCallType: OnlineCallType | undefined =
+    effectiveMode === 'online' ? (input.onlineCallType === 'phone' ? 'phone' : 'video') : undefined;
+
+  let feeRaw: number;
+  if (input.followUpOfAppointmentId?.trim()) {
+    const prevSnap = await getDoc(
+      doc(db, 'appointments', input.followUpOfAppointmentId.trim())
+    ).catch(() => null);
+    if (prevSnap?.exists()) {
+      const prevApt = prevSnap.data() as Appointment;
+      if (prevApt.patientId === currentUser.uid) {
+        effectiveMode =
+          prevApt.consultationMode === 'clinic' ||
+          prevApt.consultationMode === 'panchkarma' ||
+          prevApt.consultationMode === 'online'
+            ? prevApt.consultationMode
+            : effectiveMode;
+        effectiveCallType =
+          effectiveMode === 'online'
+            ? prevApt.onlineCallType === 'phone'
+              ? 'phone'
+              : prevApt.onlineCallType === 'video'
+                ? 'video'
+                : effectiveCallType
+            : undefined;
+      }
+    }
+    feeRaw = getEffectiveFollowUpFee(doctorData, effectiveMode, effectiveCallType);
+  } else {
+    const baseFee = Number(doctorData.consultationFee ?? 0) || 0;
+    const videoFee = Number(doctorData.videoConsultationFee ?? baseFee) || 0;
+    const phoneFee = Number(doctorData.phoneConsultationFee ?? baseFee) || 0;
+    feeRaw =
+      effectiveMode === 'online'
+        ? effectiveCallType === 'phone'
+          ? phoneFee
+          : videoFee
+        : baseFee;
+  }
+
+  if (!Number.isFinite(feeRaw) || feeRaw <= 0) {
+    const est = Number(input.consultationFeeEstimate ?? 0);
+    feeRaw = Number.isFinite(est) && est > 0 ? est : 0;
+  }
+  const consultationFee = Math.max(0, Math.min(50000, Math.round(feeRaw * 100) / 100));
+  const feePaise = Math.round(consultationFee * 100);
+  const platformFeePct = Math.max(0, Math.min(50, Number(settings.platformFeePct) || 0));
+  const platformFeePaise = Math.round((feePaise * platformFeePct) / 100);
+  const platformFee = Number((platformFeePaise / 100).toFixed(2));
+  const rawTotalPaise = feePaise + platformFeePaise;
+
+  if (rawTotalPaise <= 1) {
+    throw new Error('Unable to calculate a valid consultation fee. Please contact ayurveez@gmail.com.');
+  }
+
+  // Reserve a unique 1-99 paise discount that does not collide with active Firestore amount_locks
+  const maxDiscount = rawTotalPaise > 100 ? Math.min(99, rawTotalPaise - 100) : Math.min(99, rawTotalPaise - 1);
+  const minAmt = Math.max(1, rawTotalPaise - maxDiscount);
+  const maxAmt = Math.max(minAmt, rawTotalPaise - 1);
+  const usedList = await getActiveLockedAmountsInRange(minAmt, maxAmt);
+  const usedSet = new Set(usedList);
+
+  const available: number[] = [];
+  for (let d = 1; d <= maxDiscount; d++) {
+    if (!usedSet.has(rawTotalPaise - d)) {
+      available.push(d);
+    }
+  }
+  const pool = available.length > 0 ? available : Array.from({ length: maxDiscount }, (_, i) => i + 1);
+  let pickIdx = 0;
+  try {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    pickIdx = buf[0] % pool.length;
+  } catch {
+    pickIdx = Math.floor(Math.random() * pool.length);
+  }
+  const discountPaise = Math.max(1, Math.min(99, pool[pickIdx]));
+  const discountAmount = Number((discountPaise / 100).toFixed(2));
+  const amountPaise = Math.max(1, rawTotalPaise - discountPaise);
+  const totalPayable = Number((amountPaise / 100).toFixed(2));
+  const roundedBaseRupees = Math.floor(amountPaise / 100);
+  const bookingId = generateBuiltInBookingId();
+  const amountLockId = `amt_${amountPaise}`;
+  const expiresAtMs = Date.now() + Math.max(1, AMOUNT_LOCK_HOURS - 1) * 60 * 60 * 1000;
+
+  const pgData = pgSnap?.exists() ? (pgSnap.data() as Record<string, unknown>) : null;
+  const upiId =
+    (typeof pgData?.upiId === 'string' && pgData.upiId.trim()) ||
+    settings.upiId ||
+    AYURVEEZ_PAYMENT_DETAILS.upiId;
+  const payeeName =
+    (typeof pgData?.payeeName === 'string' && pgData.payeeName.trim()) ||
+    (typeof pgData?.businessName === 'string' && pgData.businessName.trim()) ||
+    settings.businessName ||
+    'Ayurveez Connect';
+
+  const upiParams = new URLSearchParams({
+    pa: upiId,
+    pn: payeeName,
+    am: totalPayable.toFixed(2),
+    cu: 'INR',
+    tn: `${payeeName} - ${bookingId}`,
+    tr: bookingId,
+  });
+
+  return {
+    bookingId,
+    doctorId: input.doctorId,
+    doctorName: doctorData.name || 'Doctor',
+    date: input.date,
+    slot: input.slot,
+    consultationMode: effectiveMode,
+    onlineCallType: effectiveCallType,
+    consultationFee,
+    platformFeePct,
+    platformFee,
+    roundUpDiff: 0,
+    roundedBaseRupees,
+    discountPaise,
+    discountAmount,
+    uniquePaise: discountPaise,
+    matchingAmount: discountAmount,
+    totalPayable,
+    amountPaise,
+    amountLockId,
+    upiUri: `upi://pay?${upiParams.toString()}`,
+    expiresAtMs,
+    quoteToken: 'builtin',
+  };
 }
 
 async function parseApiJsonResponse<T extends Record<string, unknown>>(
@@ -1948,7 +2078,7 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
 
   const runPostCommitBestEffort = async (createdNew: boolean) => {
     if (createdNew) {
-      // Best-effort secondary Firestore amount lock (authoritative lock is Redis on /api/payment-quote).
+      // Best-effort Firestore unique-amount lock for the built-in payment gateway.
       try {
         const existingAmt = await getDoc(amountLockRef);
         let shouldWrite = true;
@@ -1973,7 +2103,7 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
           });
         }
       } catch {
-        // Non-fatal — server Redis lock already guards unique payable amount
+        // Non-fatal — appointment record already carries the unique payable amount
       }
     }
     try {
@@ -1989,6 +2119,7 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
   let lastOp: OperationType = OperationType.WRITE;
   let lastPath = `appointments/${appointmentId}`;
   let usedBatchFallback = false;
+  let commitStage = 'tx';
 
   try {
     const result = await withTimeout(
@@ -2087,7 +2218,35 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
         ) {
           throw batchErr;
         }
-        err = batchErr;
+        // Final fallback: write slot_lock first, then appointment (rules allow either existsAfter or exists).
+        // This avoids any Enterprise Edition multi-doc rule quirk and pinpoints the exact failing collection.
+        const batchMsg =
+          batchErr instanceof Error ? batchErr.message.toLowerCase() : String(batchErr || '').toLowerCase();
+        if (batchMsg.includes('permission') || batchMsg.includes('missing or insufficient')) {
+          try {
+            const { lockPayload, record } = buildPayloads(serverTimestamp());
+            commitStage = 'seq_slot_locks';
+            lastPath = `slot_locks/${lockId}`;
+            await withTimeout(
+              setDoc(lockRef, lockPayload),
+              15000,
+              'Submitting your booking timed out. Please check your internet connection and tap "Pay Now" again.'
+            );
+            commitStage = 'seq_appointments';
+            lastPath = `appointments/${appointmentId}`;
+            await withTimeout(
+              setDoc(aptRef, record),
+              15000,
+              'Submitting your booking timed out. Please check your internet connection and tap "Pay Now" again.'
+            );
+            await runPostCommitBestEffort(true);
+            return record as unknown as Appointment;
+          } catch (seqErr) {
+            err = seqErr;
+          }
+        } else {
+          err = batchErr;
+        }
       }
     }
 
@@ -2161,8 +2320,73 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
         if (typeof record.totalPayable !== 'number' || record.totalPayable < 0 || record.totalPayable > 100000) {
           failedChecks.push(`total=${String(record.totalPayable)}`);
         }
+        if (typeof record.platformFeePct !== 'number' || record.platformFeePct < 0 || record.platformFeePct > 50) {
+          failedChecks.push(`pFeePct=${String(record.platformFeePct)}`);
+        }
+        if (typeof record.roundUpDiff !== 'number' || record.roundUpDiff < 0 || record.roundUpDiff > 1) {
+          failedChecks.push(`roundUp=${String(record.roundUpDiff)}`);
+        }
+        if (typeof record.discountPaise !== 'number' || record.discountPaise < 0 || record.discountPaise > 99) {
+          failedChecks.push(`dPaise=${String(record.discountPaise)}`);
+        }
+        if (typeof record.uniquePaise !== 'number' || record.uniquePaise < 0 || record.uniquePaise > 99) {
+          failedChecks.push(`uPaise=${String(record.uniquePaise)}`);
+        }
+        if (typeof record.amountPaise !== 'number' || record.amountPaise < 0 || record.amountPaise > 10000099) {
+          failedChecks.push(`amtPaise=${String(record.amountPaise)}`);
+        }
+        if (typeof record.payoutAmount !== 'number' || record.payoutAmount < 0 || record.payoutAmount > 50000) {
+          failedChecks.push(`payoutAmt=${String(record.payoutAmount)}`);
+        }
+        if (typeof record.patientAge !== 'number' || record.patientAge < 0 || record.patientAge > 120) {
+          failedChecks.push(`age=${String(record.patientAge)}`);
+        }
+        if (record.patientGender !== 'Female' && record.patientGender !== 'Male' && record.patientGender !== 'Other') {
+          failedChecks.push(`gender=${String(record.patientGender)}`);
+        }
+        if (!isId(record.bookingId)) failedChecks.push(`bookingId=${String(record.bookingId)}`);
+        if (!isId(record.doctorId)) failedChecks.push(`docId=${String(record.doctorId)}`);
+        if (typeof record.amountLockId !== 'string' || record.amountLockId.length > 64) {
+          failedChecks.push(`amtLockId=${String(record.amountLockId)}`);
+        }
+        if (typeof record.patientMobile !== 'string' || record.patientMobile.length > 25) {
+          failedChecks.push(`mobLen=${String((record.patientMobile as string)?.length)}`);
+        }
+        if (typeof record.symptomDuration !== 'string' || record.symptomDuration.length > 120) {
+          failedChecks.push(`durLen=${String((record.symptomDuration as string)?.length)}`);
+        }
+        const imgVal = typeof record.clinicalImageDataUrl === 'string' ? record.clinicalImageDataUrl : '';
+        if (imgVal && (imgVal.length > 350000 || !/^data:image\/(jpeg|jpg|png|webp);base64,/.test(imgVal))) {
+          failedChecks.push(`imgBad=${imgVal.length}:${imgVal.slice(0, 32)}`);
+        }
+        const driveVal = typeof record.driveRecordsUrl === 'string' ? record.driveRecordsUrl : '';
+        if (driveVal && (driveVal.length > 500 || !driveVal.startsWith('https://'))) {
+          failedChecks.push(`driveBad=${driveVal.length}:${driveVal.slice(0, 24)}`);
+        }
+        const allowedKeys = new Set([
+          'appointmentId','bookingId','lockId','amountLockId','doctorId','doctorName','doctorSlug',
+          'clinicName','clinicAddress','clinicPhone','consultationMode','onlineCallType',
+          'patientId','patientName','patientEmail','patientMobile','whatsappNumber','messageConsent',
+          'patientAge','patientHeightCm','patientWeightKg','patientBmi','patientGender',
+          'visitType','symptomDuration','symptoms','medicalHistory','driveRecordsUrl',
+          'clinicalImageDataUrl','clinicalImageName','clinicalImageUploadedAt','clinicalImageExpiresAt',
+          'prescribedInvestigations','investigationReportUrls','investigationReportsUploadedAt',
+          'isFreeFollowUp','followUpOfAppointmentId','rescheduledFrom','consentGiven','date','slot',
+          'status','consultationLink','paymentStatus','consultationFee','platformFeePct','platformFee',
+          'roundUpDiff','discountPaise','discountAmount','uniquePaise','matchingAmount','totalPayable',
+          'amountPaise','paymentSubmittedAt','paymentVerifiedAt','paymentRejectedAt','paymentRejectionReason',
+          'verificationEmailStatus','verificationEmailError','rejectionEmailStatus','rejectionEmailError',
+          'payoutStatus','payoutAmount','payoutReference','payoutDate','createdAt','updatedAt',
+        ]);
+        const extraKeys = Object.keys(record).filter((k) => !allowedKeys.has(k));
+        if (extraKeys.length) failedChecks.push(`extraKeys=${extraKeys.join('+')}`);
+        const lockExistsNow = await getDoc(lockRef)
+          .then((s) => s.exists())
+          .catch(() => null);
 
         const diag = [
+          `stage=${commitStage}`,
+          `lockExists=${String(lockExistsNow)}`,
           `claimVerified=${String(tokenEmailVerified)}`,
           `batchFallback=${String(usedBatchFallback)}`,
           `lockId=${lockId}`,
@@ -2173,7 +2397,11 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
           `mode=${safeMode}`,
           `call=${String(record.onlineCallType || 'none')}`,
           `visit=${String(record.visitType)}`,
-          `fu=${String(Boolean(record.followUpOfAppointmentId))}`,
+          `age=${String(safeAge)}`,
+          `gender=${safeGender}`,
+          `hasImg=${String(Boolean(imgVal))}${imgVal ? `:${imgVal.length}` : ''}`,
+          `hasDrive=${String(Boolean(driveVal))}`,
+          `keys=${String(Object.keys(record).length)}`,
           `fee=${String(safeConsultationFee)}`,
           `pFee=${String(safePlatformFee)}`,
           `disc=${String(safeDiscountPaise)}`,

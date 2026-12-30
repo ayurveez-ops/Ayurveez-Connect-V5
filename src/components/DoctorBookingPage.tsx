@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { compressClinicalImageFile } from '../lib/imageUtils';
 import { useAuth } from '../contexts/AuthContext';
+import { useSiteConfig } from '../contexts/SiteConfigContext';
 import {
   bookAppointmentAtomic,
   bookFreeFollowUpAppointment,
@@ -31,7 +32,6 @@ import {
   requestServerPaymentQuote,
 } from '../lib/firestoreService';
 import {
-  AYURVEEZ_PAY_CONFIG,
   calculateBmi,
   formatConsultationModeLabel,
   formatDisplayDate,
@@ -143,6 +143,7 @@ function formatBookingError(err: unknown): string {
 
 export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navigate }) => {
   const { user, profile, signInWithGoogle } = useAuth();
+  const { config: siteConfig } = useSiteConfig();
   const [doctor, setDoctor] = useState<DoctorPublic | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -1123,7 +1124,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
                   </div>
                   <div className="min-w-0">
                     <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#D8B45F]">
-                      {AYURVEEZ_PAY_CONFIG.businessName}
+                      {siteConfig.businessName || siteConfig.websiteName || 'Ayurveez Connect'}
                     </p>
                     <h2 className="font-display text-xl sm:text-2xl font-semibold leading-tight truncate">
                       Payment Checkout
@@ -1223,9 +1224,9 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#5A736A]">
                   <span className="inline-flex items-center gap-1">
                     <ShieldCheck className="w-3.5 h-3.5 text-[#1B6650]" />
-                    256-bit secured checkout
+                    Built-in secure checkout
                   </span>
-                  <span>Redirects back to My Appointments</span>
+                  <span>Complete payment right inside this site</span>
                 </div>
               </div>
             </div>

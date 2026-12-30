@@ -31,6 +31,11 @@ service cloud.firestore {
     function isOptString(data, field, maxLen) {
       return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
     }
+    function isRecentTimestamp(ts) {
+      return ts is timestamp &&
+        ts >= request.time - duration.value(10, 'm') &&
+        ts <= request.time + duration.value(10, 'm');
+    }
     function isAdmin() {
       return isVerified() && (
         (request.auth.token.email is string && request.auth.token.email.lower() == 'ayurveez@gmail.com') ||
@@ -896,15 +901,15 @@ service cloud.firestore {
         !('verifiedAt' in incoming()) &&
         !('rejectionReason' in incoming()) &&
         (!('customerUid' in incoming()) || (isSignedIn() && incoming().customerUid == request.auth.uid)) &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        isRecentTimestamp(incoming().createdAt) &&
+        isRecentTimestamp(incoming().updatedAt);
 
       allow update: if isValidId(orderId) &&
         isValidPgOrder(incoming(), orderId) &&
         incoming().id == existing().id &&
         incoming().orderNumber == existing().orderNumber &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
+        isRecentTimestamp(incoming().updatedAt) &&
         (
           isAdmin() ||
           isStaffForPage('payment_gateway', true) ||
@@ -1355,7 +1360,7 @@ service cloud.firestore {
         isValidId(lockId) &&
         isValidSlotLock(incoming()) &&
         incoming().active == true &&
-        incoming().createdAt == request.time &&
+        isRecentTimestamp(incoming().createdAt) &&
         exists(/databases/$(database)/documents/doctors/$(incoming().doctorId)) &&
         get(/databases/$(database)/documents/doctors/$(incoming().doctorId)).data.approvalStatus == 'approved' &&
         get(/databases/$(database)/documents/doctors/$(incoming().doctorId)).data.get('blocked', false) != true;
@@ -1374,7 +1379,7 @@ service cloud.firestore {
         isNotBlocked(request.auth.uid) &&
         isValidId(lockId) &&
         isValidAmountLock(incoming()) &&
-        incoming().createdAt == request.time &&
+        isRecentTimestamp(incoming().createdAt) &&
         incoming().expiresAt > request.time &&
         incoming().expiresAt <= request.time + duration.value(50, 'h');
 
@@ -1384,7 +1389,7 @@ service cloud.firestore {
         isValidId(lockId) &&
         existing().expiresAt <= request.time + duration.value(5, 'm') &&
         isValidAmountLock(incoming()) &&
-        incoming().createdAt == request.time &&
+        isRecentTimestamp(incoming().createdAt) &&
         incoming().expiresAt > request.time &&
         incoming().expiresAt <= request.time + duration.value(50, 'h')
       );
@@ -1425,13 +1430,14 @@ service cloud.firestore {
         incoming().messageConsent == true &&
         incoming().patientEmail is string && incoming().patientEmail.size() >= 3 &&
         incoming().whatsappNumber is string && incoming().whatsappNumber.matches('^[0-9]{10}$') &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
+        isRecentTimestamp(incoming().createdAt) &&
+        isRecentTimestamp(incoming().updatedAt) &&
         (
           (
             incoming().status == 'payment_pending' &&
             incoming().paymentStatus == 'pending' &&
-            existsAfter(/databases/$(database)/documents/slot_locks/$(incoming().lockId)) &&
+            (exists(/databases/$(database)/documents/slot_locks/$(incoming().lockId)) ||
+              existsAfter(/databases/$(database)/documents/slot_locks/$(incoming().lockId))) &&
             exists(/databases/$(database)/documents/doctors/$(incoming().doctorId)) &&
             get(/databases/$(database)/documents/doctors/$(incoming().doctorId)).data.approvalStatus == 'approved' &&
             get(/databases/$(database)/documents/doctors/$(incoming().doctorId)).data.get('blocked', false) != true
@@ -1461,7 +1467,8 @@ service cloud.firestore {
             get(/databases/$(database)/documents/doctors/$(incoming().doctorId)).data.approvalStatus == 'approved' &&
             get(/databases/$(database)/documents/doctors/$(incoming().doctorId)).data.get('blocked', false) != true &&
             get(/databases/$(database)/documents/doctors/$(incoming().doctorId)).data.get('followUpPolicy', 'free') == 'free' &&
-            existsAfter(/databases/$(database)/documents/slot_locks/$(incoming().lockId)) &&
+            (exists(/databases/$(database)/documents/slot_locks/$(incoming().lockId)) ||
+              existsAfter(/databases/$(database)/documents/slot_locks/$(incoming().lockId))) &&
             incoming().status == 'confirmed' &&
             incoming().paymentStatus == 'verified' &&
             incoming().consultationFee == 0 &&

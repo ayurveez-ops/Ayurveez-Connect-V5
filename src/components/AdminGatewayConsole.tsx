@@ -1095,7 +1095,7 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
             </button>
           )}
           <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#9E7420] truncate">
-            {settingsForm.businessName || AYURVEEZ_PAY_CONFIG.businessName}
+            {settingsForm.businessName || 'Ayurveez Connect'}
           </div>
           <h1 className="font-display text-2xl sm:text-4xl font-semibold text-[#0D3B2E] leading-tight">
             {activeTab === 'overview'

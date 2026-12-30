@@ -527,8 +527,31 @@ export const BuiltInCheckoutPage: React.FC<BuiltInCheckoutPageProps> = ({
       setCompletedOrder(order);
       if (method === 'COD') setRedirectSecs(30);
       return true;
-    } catch {
-      setError('Could not save your order. Please check your connection and try again.');
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err || '');
+      let msg = raw.trim();
+      let detail = '';
+      if (msg.startsWith('{') && msg.endsWith('}')) {
+        try {
+          const parsed = JSON.parse(msg) as { error?: unknown; path?: unknown; operationType?: unknown };
+          if (typeof parsed.error === 'string' && parsed.error.trim()) msg = parsed.error.trim();
+          const op = typeof parsed.operationType === 'string' ? parsed.operationType : '';
+          const p = typeof parsed.path === 'string' ? parsed.path : '';
+          if (op || p) detail = ` (${[op, p].filter(Boolean).join(' ')})`;
+        } catch {
+          // keep raw message
+        }
+      }
+      const lower = msg.toLowerCase();
+      if (lower.includes('permission') || lower.includes('missing or insufficient')) {
+        setError(
+          `Could not verify payment submission permissions${detail}. Please sign out, sign back in with Google, and try again (or contact ${settings.supportEmail || 'ayurveez@gmail.com'}).`
+        );
+      } else if (lower.includes('offline') || lower.includes('network')) {
+        setError('Network connection interrupted while saving your order. Please check your internet and try again.');
+      } else {
+        setError(msg ? `Could not save your order: ${msg}` : 'Could not save your order. Please check your connection and try again.');
+      }
       return false;
     } finally {
       setSubmitting(false);
