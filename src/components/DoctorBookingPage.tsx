@@ -100,11 +100,26 @@ function formatBookingError(err: unknown): string {
   const trimmed = raw.trim();
   if (!trimmed) return 'Unable to submit booking payment. Please try again.';
   let extracted = trimmed;
+  let opInfo = '';
+  let emailVerifiedFlag: boolean | null = null;
   if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
     try {
-      const parsed = JSON.parse(trimmed) as { error?: unknown };
+      const parsed = JSON.parse(trimmed) as {
+        error?: unknown;
+        operationType?: unknown;
+        path?: unknown;
+        authInfo?: { emailVerified?: unknown };
+      };
       if (typeof parsed.error === 'string' && parsed.error.trim()) {
         extracted = parsed.error.trim();
+      }
+      const op = typeof parsed.operationType === 'string' ? parsed.operationType : '';
+      const p = typeof parsed.path === 'string' ? parsed.path : '';
+      if (op || p) {
+        opInfo = ` (${[op, p].filter(Boolean).join(' ')})`;
+      }
+      if (typeof parsed.authInfo?.emailVerified === 'boolean') {
+        emailVerifiedFlag = parsed.authInfo.emailVerified;
       }
     } catch {
       // Keep raw message
@@ -115,7 +130,10 @@ function formatBookingError(err: unknown): string {
     return 'Network connection interrupted while starting checkout. Please check your internet and click "Pay Now" again.';
   }
   if (lower.includes('missing or insufficient permissions') || lower.includes('permission-denied')) {
-    return 'Unable to confirm your booking permissions right now. Please sign out and sign in again with your verified Google account, then click "Pay Now" again (or contact ayurveez@gmail.com).';
+    if (emailVerifiedFlag === false) {
+      return 'Your Google account email is not verified yet. Please sign in with a verified Google account and click "Pay Now" again.';
+    }
+    return `Unable to confirm your booking permissions right now${opInfo}. Please sign out and sign in again with your verified Google account, then click "Pay Now" again (or contact ayurveez@gmail.com).`;
   }
   if (lower.includes('timed out')) {
     return 'Checkout request took too long. Please check your connection and click "Pay Now" again.';

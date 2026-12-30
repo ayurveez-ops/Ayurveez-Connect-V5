@@ -1697,22 +1697,60 @@ export interface BookAppointmentInput {
 }
 
 export async function bookAppointmentAtomic(input: BookAppointmentInput): Promise<Appointment> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Please sign in with Google before clicking "Pay Now".');
+  }
+  if (!currentUser.emailVerified) {
+    await currentUser.reload().catch(() => undefined);
+    if (!auth.currentUser?.emailVerified) {
+      throw new Error('Please verify your Google account email before booking an appointment.');
+    }
+  }
+  if (currentUser.uid !== input.patientId) {
+    throw new Error('Your sign-in session changed. Please refresh the page and try again.');
+  }
+
   const quote = input.paymentQuote;
-  const bookingId = quote.bookingId;
+  const bookingId = String(quote.bookingId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{1,160}$/.test(bookingId)) {
+    throw new Error('Invalid booking ID. Please go back and request a new payment quote.');
+  }
   const appointmentId = bookingId;
   const lockId = buildLockId(input.doctor.doctorId, input.date, input.slot);
   const expectedAmtPaise = Math.max(1, Math.round(Number(quote.amountPaise) || 0));
-  const amountLockId = quote.amountLockId || `amt_${expectedAmtPaise}`;
+  const amountLockId = (quote.amountLockId || `amt_${expectedAmtPaise}`).trim().slice(0, 64);
+  if (!/^[a-zA-Z0-9_-]{1,160}$/.test(amountLockId)) {
+    throw new Error('Invalid payment lock ID. Please go back and request a new payment quote.');
+  }
   const lockRef = doc(db, 'slot_locks', lockId);
   const amountLockRef = doc(db, 'amount_locks', amountLockId);
   const aptRef = doc(db, 'appointments', appointmentId);
   const cleanWhatsapp = input.whatsappNumber.replace(/\D/g, '').slice(-10);
+  const cleanPatientEmail = input.patientEmail.trim().toLowerCase().slice(0, 200);
+  const cleanSymptoms = input.symptoms.trim().slice(0, 1000);
+  const safeGender: 'Female' | 'Male' | 'Other' =
+    input.patientGender === 'Female' || input.patientGender === 'Male' || input.patientGender === 'Other'
+      ? input.patientGender
+      : 'Other';
+  const safeMode: ConsultationMode =
+    input.consultationMode === 'clinic' ||
+    input.consultationMode === 'panchkarma' ||
+    input.consultationMode === 'online'
+      ? input.consultationMode
+      : 'online';
 
   if (cleanWhatsapp.length !== 10) {
     throw new Error('Please enter a valid 10-digit WhatsApp number.');
   }
   if (!input.messageConsent) {
     throw new Error('Please agree to receive booking updates on email and WhatsApp.');
+  }
+  if (cleanPatientEmail.length < 3 || !cleanPatientEmail.includes('@')) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (cleanSymptoms.length < 2) {
+    throw new Error('Please describe your symptoms (at least 2 characters).');
   }
 
   const withTimeout = <T,>(promise: Promise<T>, ms: number, msg: string): Promise<T> =>
@@ -1730,10 +1768,15 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
       );
     });
 
+  let lastOp: OperationType = OperationType.WRITE;
+  let lastPath = `appointments/${appointmentId}`;
+
   try {
     return await withTimeout(
       runTransaction(db, async (tx) => {
         // Sequential reads inside transaction for maximum compatibility across Firestore editions
+        lastOp = OperationType.GET;
+        lastPath = `appointments/${appointmentId}`;
         const existingApt = await tx.get(aptRef);
         if (existingApt.exists()) {
           const aptData = existingApt.data() as Appointment;
@@ -1745,17 +1788,26 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
           );
         }
 
+        lastOp = OperationType.GET;
+        lastPath = `slot_locks/${lockId}`;
         const existingLock = await tx.get(lockRef);
         if (existingLock.exists()) {
           throw new Error('This slot has just been booked. Please pick another time.');
         }
 
+        lastOp = OperationType.GET;
+        lastPath = `amount_locks/${amountLockId}`;
         const existingAmountLock = await tx.get(amountLockRef);
+        let shouldWriteAmountLock = true;
         if (existingAmountLock.exists()) {
           const amtData = existingAmountLock.data() as AmountLock;
           const exp = amtData.expiresAt as { toMillis?: () => number } | undefined;
           const expMs = exp && typeof exp.toMillis === 'function' ? exp.toMillis() : 0;
-          if (amtData.bookingId !== bookingId && expMs > Date.now()) {
+          if (amtData.bookingId === bookingId) {
+            // Same booking already holds this amount lock — avoid update rule rejection on retries
+            shouldWriteAmountLock = false;
+          } else if (expMs > Date.now() - 5 * 60 * 1000) {
+            // 5-minute buffer prevents device-vs-server clock skew from triggering permission-denied
             throw new Error(
               'Another booking just claimed this exact payable amount. Please go back and continue to payment again to get a new unique discount.'
             );
@@ -1764,13 +1816,13 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
 
         const now = serverTimestamp();
         const nowMs = Date.now();
-        const minExpMs = nowMs + 60 * 1000;
-        const maxExpMs = nowMs + AMOUNT_LOCK_HOURS * 60 * 60 * 1000;
+        // Trust the server-signed quote expiry timestamp directly so browser clock skew
+        // cannot push expiresAt outside the Firestore rule's [request.time, request.time + 50h] window.
         const serverExpMs = Number(quote.expiresAtMs);
         const targetExpMs =
-          Number.isFinite(serverExpMs) && serverExpMs > minExpMs
-            ? Math.min(serverExpMs, maxExpMs)
-            : maxExpMs;
+          Number.isFinite(serverExpMs) && serverExpMs > 0
+            ? serverExpMs
+            : nowMs + Math.max(1, AMOUNT_LOCK_HOURS - 1) * 60 * 60 * 1000;
         const expiresAt = Timestamp.fromMillis(targetExpMs);
 
         const safeDiscountPaise = Math.max(
@@ -1802,6 +1854,12 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
           0,
           Math.min(100000, Number((safeAmountPaise / 100).toFixed(2)))
         );
+        const safeAge = Number.isFinite(input.patientAge)
+          ? Math.max(0, Math.min(120, Math.round(input.patientAge)))
+          : 0;
+
+        lastOp = OperationType.WRITE;
+        lastPath = `slot_locks+amount_locks+appointments/${appointmentId}`;
 
         tx.set(lockRef, {
           doctorId: input.doctor.doctorId,
@@ -1811,58 +1869,64 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
           createdAt: now,
         });
 
-        tx.set(amountLockRef, {
-          roundedRupees: safeRoundedRupees,
-          paise: safeAmountPaise % 100,
-          amountPaise: safeAmountPaise,
-          discountPaise: safeDiscountPaise,
-          discountAmount: safeDiscountAmount,
-          bookingId,
-          expiresAt,
-          createdAt: now,
-        });
+        if (shouldWriteAmountLock) {
+          tx.set(amountLockRef, {
+            roundedRupees: safeRoundedRupees,
+            paise: safeAmountPaise % 100,
+            amountPaise: safeAmountPaise,
+            discountPaise: safeDiscountPaise,
+            discountAmount: safeDiscountAmount,
+            bookingId,
+            expiresAt,
+            createdAt: now,
+          });
+        }
 
         const isClinic =
-          (input.consultationMode === 'clinic' || input.consultationMode === 'panchkarma') &&
-          Boolean(input.clinic);
+          (safeMode === 'clinic' || safeMode === 'panchkarma') && Boolean(input.clinic);
+        const rawDriveUrl = (input.driveRecordsUrl || '').trim();
+        const safeDriveUrl =
+          rawDriveUrl && /^https:\/\//i.test(rawDriveUrl) ? rawDriveUrl.slice(0, 500) : '';
+        const rawClinicalImg = (input.clinicalImageDataUrl || '').trim();
+        const hasValidClinicalImg =
+          Boolean(rawClinicalImg) &&
+          /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(rawClinicalImg) &&
+          rawClinicalImg.length <= 350000;
+
         const record: Record<string, unknown> = {
           appointmentId,
           bookingId,
           lockId,
-          amountLockId: amountLockId.slice(0, 64),
+          amountLockId,
           doctorId: input.doctor.doctorId,
-          doctorName: input.doctor.name.trim().slice(0, 120),
+          doctorName: (input.doctor.name.trim() || 'Doctor').slice(0, 120),
           doctorSlug: input.doctor.slug,
-          consultationMode: input.consultationMode,
-          ...(input.consultationMode === 'online' && input.onlineCallType
+          consultationMode: safeMode,
+          ...(safeMode === 'online' && input.onlineCallType
             ? { onlineCallType: input.onlineCallType }
             : {}),
           clinicName: isClinic ? input.clinic!.name.trim().slice(0, 160) : '',
           clinicAddress: isClinic ? input.clinic!.address.trim().slice(0, 300) : '',
           clinicPhone: isClinic ? (input.clinic!.phone || '').trim().slice(0, 40) : '',
           patientId: input.patientId,
-          patientName: input.patientName.trim().slice(0, 120),
-          patientEmail: input.patientEmail.trim().toLowerCase().slice(0, 200),
+          patientName: (input.patientName.trim() || 'Patient').slice(0, 120),
+          patientEmail: cleanPatientEmail,
           patientMobile: (input.patientMobile || cleanWhatsapp).trim().slice(0, 25),
           whatsappNumber: cleanWhatsapp,
           messageConsent: true,
-          patientAge: Math.max(0, Math.min(120, Math.round(input.patientAge))),
-          patientGender: input.patientGender,
+          patientAge: safeAge,
+          patientGender: safeGender,
           visitType: input.visitType === 'follow_up' ? 'follow_up' : 'new',
           ...(input.followUpOfAppointmentId?.trim()
             ? { followUpOfAppointmentId: input.followUpOfAppointmentId.trim().slice(0, 128) }
             : {}),
           symptomDuration: (input.symptomDuration || '').trim().slice(0, 120),
-          symptoms: input.symptoms.trim().slice(0, 1000),
+          symptoms: cleanSymptoms,
           medicalHistory: input.medicalHistory.trim().slice(0, 1000),
-          ...(input.driveRecordsUrl?.trim() && /^https:\/\//i.test(input.driveRecordsUrl.trim())
-            ? { driveRecordsUrl: input.driveRecordsUrl.trim().slice(0, 500) }
-            : {}),
-          ...(input.clinicalImageDataUrl?.trim() &&
-          /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(input.clinicalImageDataUrl.trim()) &&
-          input.clinicalImageDataUrl.trim().length <= 350000
+          ...(safeDriveUrl ? { driveRecordsUrl: safeDriveUrl } : {}),
+          ...(hasValidClinicalImg
             ? {
-                clinicalImageDataUrl: input.clinicalImageDataUrl.trim(),
+                clinicalImageDataUrl: rawClinicalImg,
                 clinicalImageName: (input.clinicalImageName || 'clinical-photo.jpg')
                   .trim()
                   .slice(0, 160),
@@ -1953,7 +2017,7 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
     ) {
       throw err;
     }
-    handleFirestoreError(err, OperationType.WRITE, `appointments/${appointmentId}`);
+    handleFirestoreError(err, lastOp, lastPath);
   }
 }
 
