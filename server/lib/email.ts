@@ -237,20 +237,25 @@ export async function sendPrescriptionEmail(
   const safeStoreUrlAttr = escapeHtml(storeUrl);
 
   const safeRxId = String(input.prescriptionId || '').trim();
-  const safeSlug = String(input.doctorSlug || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9-]/g, '');
   const computedRxUrl = safeRxId
-    ? safeSlug
-      ? `${siteUrl}/dr/${safeSlug}?${new URLSearchParams({
-          ...(safeBookingId ? { booking: safeBookingId } : {}),
-          rx: safeRxId,
-        }).toString()}`
-      : `${siteUrl}/rx/${encodeURIComponent(safeRxId)}`
+    ? `${siteUrl}/rx/${encodeURIComponent(safeRxId)}`
     : siteUrl;
   const candidateRxUrl = String(input.prescriptionUrl || '').trim();
-  const prescriptionUrl = /^https?:\/\//i.test(candidateRxUrl) ? candidateRxUrl : computedRxUrl;
+  let prescriptionUrl = computedRxUrl;
+  if (candidateRxUrl) {
+    try {
+      const parsedCandidate = new URL(candidateRxUrl);
+      const parsedSite = new URL(siteUrl);
+      if (
+        (parsedCandidate.protocol === 'https:' || parsedCandidate.protocol === 'http:') &&
+        parsedCandidate.host.toLowerCase() === parsedSite.host.toLowerCase()
+      ) {
+        prescriptionUrl = candidateRxUrl;
+      }
+    } catch {
+      // Fall back to computedRxUrl on malformed URLs
+    }
+  }
   const safePrescriptionUrlAttr = escapeHtml(prescriptionUrl);
 
   const computedHealthReportUrl =

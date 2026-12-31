@@ -8,7 +8,7 @@ export const MIN_LEAD_TIME_MS = 6 * 60 * 60 * 1000;
 export const WEBHOOK_TIMESTAMP_TOLERANCE_MS = 5 * 60 * 1000; // 5 minutes
 
 export function getPublicSiteUrl(): string {
-  return (process.env.PUBLIC_SITE_URL || 'https://ayurveez-connect.vercel.app').replace(
+  return (process.env.PUBLIC_SITE_URL || 'https://ayurveez.in').replace(
     /\/+$/,
     ''
   );

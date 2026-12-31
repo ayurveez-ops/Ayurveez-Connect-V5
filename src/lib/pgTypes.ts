@@ -194,7 +194,7 @@ export function safeHttpUrl(raw?: string): string {
   const val = (raw || '').trim();
   if (!val) return '';
   try {
-    const base = typeof window !== 'undefined' ? window.location.origin : 'https://ayurveez-connect.vercel.app';
+    const base = typeof window !== 'undefined' ? window.location.origin : 'https://ayurveez.in';
     const u = new URL(val, base);
     return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : '';
   } catch {

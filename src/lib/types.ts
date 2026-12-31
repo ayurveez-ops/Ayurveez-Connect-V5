@@ -174,9 +174,9 @@ export const AYURVEEZ_PAY_CONFIG = {
   baseUrl: 'https://ayurveez-pg.vercel.app',
   businessName: 'Ayurveez Connect',
   businessSlug: 'ayurveez-connect',
-  websiteUrl: 'https://ayurveez-connect.vercel.app',
+  websiteUrl: 'https://ayurveez.in',
   consoleUrl: 'https://ayurveez-pg.vercel.app/?business=ayurveez-connect',
-  defaultReturnUrl: 'https://ayurveez-connect.vercel.app',
+  defaultReturnUrl: 'https://ayurveez.in',
   workshopProductId: 'prod_connect_workshop',
   workshopPriceInr: 999,
 } as const;
@@ -2076,20 +2076,20 @@ export function buildDoctorPrescriptionLink(input: {
   doctorSlug?: string;
   bookingId?: string;
 }): string {
+  const host =
+    typeof window !== 'undefined' && window.location?.hostname
+      ? window.location.hostname.toLowerCase()
+      : '';
+  const isProdDomain = host === 'ayurveez.in' || host === 'www.ayurveez.in';
   const base = (
     input.origin ||
-    (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '')
+    (isProdDomain && typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : AYURVEEZ_PAY_CONFIG.websiteUrl)
   ).replace(/\/+$/, '');
   const rxId = (input.prescriptionId || '').trim();
   const slug = (input.doctorSlug || '').trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
-  const bookingId = (input.bookingId || '').trim();
   if (!rxId) return base ? (slug ? `${base}/dr/${slug}` : base) : '';
-  if (slug) {
-    const params = new URLSearchParams();
-    if (bookingId) params.set('booking', bookingId);
-    params.set('rx', rxId);
-    return `${base}/dr/${slug}?${params.toString()}`;
-  }
   return `${base}/rx/${encodeURIComponent(rxId)}`;
 }
 

@@ -245,7 +245,7 @@ interface CheckoutDraft {
   patientHeightFt: string;
   patientHeightIn: string;
   patientWeightKg: string;
-  patientGender: 'Female' | 'Male' | 'Other';
+  patientGender: '' | 'Female' | 'Male' | 'Other';
   visitType?: 'new' | 'follow_up';
   symptomDuration?: string;
   symptoms: string;
@@ -280,7 +280,8 @@ interface BookingFormDraft {
   patientHeightFt: string;
   patientHeightIn: string;
   patientWeightKg: string;
-  patientGender: 'Female' | 'Male' | 'Other';
+  ownerUid?: string;
+  patientGender: '' | 'Female' | 'Male' | 'Other';
   visitType?: 'new' | 'follow_up';
   symptomDuration?: string;
   symptoms: string;
@@ -361,18 +362,14 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
 
   const [patientName, setPatientName] = useState(profile?.displayName || user?.displayName || '');
   const [patientEmail, setPatientEmail] = useState(profile?.email || user?.email || '');
-  const [whatsappNumber, setWhatsappNumber] = useState(() =>
-    (profile?.mobile || '').replace(/\D/g, '').slice(-10)
-  );
-  const [patientAge, setPatientAge] = useState(profile?.age ? String(profile.age) : '');
+  const [whatsappNumber, setWhatsappNumber] = useState('');
+  const [patientAge, setPatientAge] = useState('');
   const [heightUnit, setHeightUnit] = useState<'cm' | 'ft'>('cm');
   const [patientHeightCm, setPatientHeightCm] = useState('');
   const [patientHeightFt, setPatientHeightFt] = useState('');
   const [patientHeightIn, setPatientHeightIn] = useState('');
   const [patientWeightKg, setPatientWeightKg] = useState('');
-  const [patientGender, setPatientGender] = useState<'Female' | 'Male' | 'Other'>(
-    (profile?.gender as 'Female' | 'Male' | 'Other') || 'Female'
-  );
+  const [patientGender, setPatientGender] = useState<'' | 'Female' | 'Male' | 'Other'>('');
   const [visitType, setVisitType] = useState<'new' | 'follow_up'>('new');
   const [symptomDuration, setSymptomDuration] = useState('');
   const [symptoms, setSymptoms] = useState('');
@@ -405,6 +402,10 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
   const submittingPaidRef = useRef(false);
   const restoredSlotRef = useRef<string | null>(null);
   const restoredDraftRef = useRef(false);
+  const prefilledFromProfileRef = useRef<{ name: boolean; email: boolean }>({
+    name: Boolean(profile?.displayName || user?.displayName),
+    email: Boolean(profile?.email || user?.email),
+  });
   const paymentErrorRef = useRef<HTMLDivElement | null>(null);
   const [formDraftRestored, setFormDraftRestored] = useState(false);
 
@@ -586,16 +587,25 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
         setOnlineCallType(fd.onlineCallType);
       }
       if (typeof fd.selectedClinicIdx === 'number') setSelectedClinicIdx(fd.selectedClinicIdx);
-      if (fd.patientName) setPatientName(fd.patientName);
-      if (fd.patientEmail) setPatientEmail(fd.patientEmail);
-      if (fd.whatsappNumber) setWhatsappNumber(fd.whatsappNumber);
-      if (fd.patientAge) setPatientAge(fd.patientAge);
+      const isSameOwner = Boolean(user?.uid && fd.ownerUid && fd.ownerUid === user.uid);
+      if (isSameOwner) {
+        if (fd.patientName) {
+          prefilledFromProfileRef.current.name = true;
+          setPatientName(fd.patientName);
+        }
+        if (fd.patientEmail) {
+          prefilledFromProfileRef.current.email = true;
+          setPatientEmail(fd.patientEmail);
+        }
+        if (fd.whatsappNumber) setWhatsappNumber(fd.whatsappNumber);
+        if (fd.patientAge) setPatientAge(fd.patientAge);
+      }
       if (fd.heightUnit === 'cm' || fd.heightUnit === 'ft') setHeightUnit(fd.heightUnit);
       if (fd.patientHeightCm) setPatientHeightCm(fd.patientHeightCm);
       if (fd.patientHeightFt) setPatientHeightFt(fd.patientHeightFt);
       if (fd.patientHeightIn) setPatientHeightIn(fd.patientHeightIn);
       if (fd.patientWeightKg) setPatientWeightKg(fd.patientWeightKg);
-      if (fd.patientGender) setPatientGender(fd.patientGender);
+      if (isSameOwner && fd.patientGender) setPatientGender(fd.patientGender);
       if (fd.visitType === 'new' || fd.visitType === 'follow_up') setVisitType(fd.visitType);
       if (fd.symptomDuration) setSymptomDuration(fd.symptomDuration);
       if (fd.symptoms) setSymptoms(fd.symptoms);
@@ -628,6 +638,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
       try {
         const draft: BookingFormDraft = {
           savedAt: Date.now(),
+          ownerUid: user?.uid || undefined,
           selectedDate,
           selectedSlot,
           consultationMode,
@@ -815,15 +826,17 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
   }, [now, selectedDate, selectedSlot, step]);
 
   useEffect(() => {
-    if (profile?.displayName && !patientName) setPatientName(profile.displayName);
-    if ((profile?.email || user?.email) && !patientEmail) {
-      setPatientEmail(profile?.email || user?.email || '');
+    const profileName = profile?.displayName || user?.displayName || '';
+    const profileEmail = profile?.email || user?.email || '';
+    if (profileName && !prefilledFromProfileRef.current.name) {
+      prefilledFromProfileRef.current.name = true;
+      setPatientName((prev) => (prev ? prev : profileName));
     }
-    if (profile?.mobile && !whatsappNumber) {
-      setWhatsappNumber(profile.mobile.replace(/\D/g, '').slice(-10));
+    if (profileEmail && !prefilledFromProfileRef.current.email) {
+      prefilledFromProfileRef.current.email = true;
+      setPatientEmail((prev) => (prev ? prev : profileEmail));
     }
-    if (profile?.age && !patientAge) setPatientAge(String(profile.age));
-  }, [profile, user, patientName, patientEmail, whatsappNumber, patientAge]);
+  }, [profile?.displayName, profile?.email, user?.displayName, user?.email]);
 
   // Load live Ayurveez Connect payment settings and persist checkout draft on Step 2
   useEffect(() => {
@@ -916,6 +929,9 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
     if (!patientName.trim() || !patientAge || Number(patientAge) <= 0) {
       return 'Please enter your name and valid age.';
     }
+    if (!patientGender) {
+      return 'Please select your gender.';
+    }
     const cleanEmail = patientEmail.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return 'Please enter a valid email address to receive your booking ID and meeting link.';
@@ -979,12 +995,11 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
           setOnlineCallType(src.onlineCallType);
         }
         setVisitType('follow_up');
-        if (!patientName && src.patientName) setPatientName(src.patientName);
-        if (!whatsappNumber && (src.whatsappNumber || src.patientMobile)) {
-          setWhatsappNumber((src.whatsappNumber || src.patientMobile || '').replace(/\D/g, '').slice(-10));
+        if (!patientName && src.patientName) {
+          prefilledFromProfileRef.current.name = true;
+          setPatientName(src.patientName);
         }
         if (!patientAge && src.patientAge) setPatientAge(String(src.patientAge));
-        if (src.patientGender) setPatientGender(src.patientGender);
         if (src.symptoms) setSymptoms(src.symptoms);
         setSymptomDuration(src.symptomDuration?.trim() || 'Follow-up');
         if (src.medicalHistory) setMedicalHistory(src.medicalHistory);
@@ -1033,7 +1048,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
           patientMobile: cleanWhatsapp,
           whatsappNumber: cleanWhatsapp,
           patientAge: Number(patientAge),
-          patientGender,
+          patientGender: patientGender as 'Female' | 'Male' | 'Other',
           symptomDuration: symptomDuration.trim(),
           symptoms: symptoms.trim(),
           medicalHistory: medicalHistory.trim(),
@@ -1128,7 +1143,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
         patientHeightCm: parsedHeight && Number.isFinite(parsedHeight) ? parsedHeight : undefined,
         patientWeightKg: parsedWeight && Number.isFinite(parsedWeight) ? parsedWeight : undefined,
         patientBmi: computedBmi ? computedBmi.value : undefined,
-        patientGender,
+        patientGender: patientGender as 'Female' | 'Male' | 'Other',
         visitType: isFollowUpFlow ? 'follow_up' : visitType,
         followUpOfAppointmentId: followUpSourceApt?.appointmentId,
         symptomDuration: symptomDuration.trim(),
@@ -2177,7 +2192,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
                   maxLength={10}
                   value={whatsappNumber}
                   onChange={(e) => setWhatsappNumber(e.target.value.replace(/\D/g, '').slice(0, 10))}
-                  placeholder="9876543210"
+                  placeholder="Enter 10-digit WhatsApp number"
                   className={`${inputCls} rounded-l-none tabular-nums`}
                   required
                 />
@@ -2199,12 +2214,14 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
               />
             </div>
             <div>
-              <label className={labelCls}>Gender</label>
+              <label className={labelCls}>Gender *</label>
               <select
                 value={patientGender}
-                onChange={(e) => setPatientGender(e.target.value as 'Female' | 'Male' | 'Other')}
+                onChange={(e) => setPatientGender(e.target.value as '' | 'Female' | 'Male' | 'Other')}
                 className={inputCls}
+                required
               >
+                <option value="">Select gender</option>
                 <option value="Female">Female</option>
                 <option value="Male">Male</option>
                 <option value="Other">Other</option>

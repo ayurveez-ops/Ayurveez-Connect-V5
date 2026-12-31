@@ -282,12 +282,13 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
   const [followUpAmount, setFollowUpAmount] = useState<string>('');
   const [followUpUnit, setFollowUpUnit] = useState<'days' | 'weeks' | 'months'>('days');
   const [savingFollowUp, setSavingFollowUp] = useState(false);
-  const [, setSavingMode] = useState<'draft' | 'approved' | null>(null);
+  const [savingMode, setSavingMode] = useState<'draft' | 'approved' | null>(null);
   const [sendingEmail, setSendingEmail] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [showPastVisits, setShowPastVisits] = useState(false);
   const [printRx, setPrintRx] = useState<Prescription | null>(null);
+  const [isEditingApproved, setIsEditingApproved] = useState(false);
 
   useEffect(() => {
     if (
@@ -419,10 +420,10 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
     setNotice(null);
     try {
       let rxToSend = existingRx;
-      if (!rxToSend && payload) {
+      if ((!rxToSend || isEditingApproved) && payload) {
         const mapped = mapMedicosPayloadToPrescriptionFields(payload);
         rxToSend = await savePrescriptionRecord({
-          existingId: undefined,
+          existingId: existingRx?.prescriptionId,
           appointment,
           doctor,
           notes: mapped.notes,
@@ -443,6 +444,7 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
           status: 'approved',
         });
         setExistingRx(rxToSend);
+        setIsEditingApproved(false);
         onApproved();
       }
       if (!rxToSend) {
@@ -537,7 +539,12 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
   };
 
   const isApproved = existingRx?.status === 'approved';
+  const isQueueDone = appointment.status === 'done';
   const initialSnapshot = useMemo(() => parseInitialSnapshot(existingRx), [existingRx]);
+  const editorInitialSnapshot = useMemo(
+    () => (initialSnapshot ? { ...initialSnapshot, openPadInitially: false } : null),
+    [initialSnapshot]
+  );
 
   const doctorInfo = useMemo(
     () => ({
@@ -560,17 +567,20 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
 
     const mapped = mapMedicosPayloadToPrescriptionFields(payload);
 
-    if (status === 'approved' && !mapped.diagnosis.trim()) {
+    const effectiveStatus: 'draft' | 'approved' =
+      existingRx?.status === 'approved' ? 'approved' : status;
+
+    if (effectiveStatus === 'approved' && !mapped.diagnosis.trim()) {
       setError('Please select or enter a diagnosis before approving and sending to the patient.');
       return;
     }
 
-    if (status === 'approved' && mapped.medicines.length === 0) {
+    if (effectiveStatus === 'approved' && mapped.medicines.length === 0) {
       setError('Please keep at least one medicine ticked before approving the prescription.');
       return;
     }
 
-    setSavingMode(status);
+    setSavingMode(effectiveStatus);
     try {
       if (isLocalDemo) {
         const nowIso = new Date().toISOString();
@@ -605,7 +615,7 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
           medicosData: mapped.medicosData,
           followUpDays: computedFollowUp.days > 0 ? computedFollowUp.days : undefined,
           followUpDuration: computedFollowUp.label || undefined,
-          status,
+          status: effectiveStatus,
           createdAt: existingRx?.createdAt || nowIso,
           updatedAt: nowIso,
         };
@@ -619,14 +629,20 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
         }
         setExistingRx(savedLocal);
         setNotice(
-          status === 'draft'
+          status === 'draft' && existingRx?.status !== 'approved'
             ? 'Demo draft saved locally. (No email sent for local test cases.)'
-            : 'Demo prescription approved locally. You can print or download the PNG prescription pad now.'
+            : existingRx?.status === 'approved'
+              ? 'Demo prescription updated locally.'
+              : 'Demo prescription approved locally. You can print or download the PNG prescription pad now.'
         );
-        if (status === 'approved') onApproved();
+        if (effectiveStatus === 'approved') {
+          setIsEditingApproved(false);
+          onApproved();
+        }
         return;
       }
 
+      const wasAlreadyApproved = existingRx?.status === 'approved';
       const saved = await savePrescriptionRecord({
         existingId: existingRx?.prescriptionId,
         appointment,
@@ -646,13 +662,16 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
         medicosData: mapped.medicosData,
         followUpDays: computedFollowUp.days > 0 ? computedFollowUp.days : undefined,
         followUpDuration: computedFollowUp.label || undefined,
-        status,
+        status: effectiveStatus,
       });
       setExistingRx(saved);
 
-      if (status === 'draft') {
+      if (effectiveStatus === 'draft') {
         setNotice('Draft saved privately. It is not visible to the patient yet.');
+      } else if (wasAlreadyApproved && status === 'draft') {
+        setNotice('Prescription updated with your medicine & clinical changes.');
       } else {
+        setIsEditingApproved(false);
         onApproved();
         const recipient = (appointment.patientEmail || '').trim();
         if (!recipient) {
@@ -660,7 +679,22 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
             'Prescription approved and saved in patient portal. No email address was found on this appointment.'
           );
         } else {
-          const emailResult = await triggerPrescriptionEmail(recipient, saved, patientMessage);
+          const rxUrl = buildDoctorPrescriptionLink({
+            prescriptionId: saved.prescriptionId,
+            doctorSlug: doctor.slug,
+            bookingId: appointment.bookingId || appointment.appointmentId,
+          });
+          const emailResult = await triggerPrescriptionEmail(recipient, saved, patientMessage, {
+            doctorSlug: doctor.slug,
+            bookingId: appointment.bookingId || appointment.appointmentId,
+            followUpDuration: computedFollowUp.label,
+            followUpDate: computedFollowUp.dueIso ? formatDisplayDate(computedFollowUp.dueIso) : '',
+            prescriptionUrl: rxUrl,
+            investigations:
+              saved.prescribedInvestigations || extractTickedInvestigations(payload),
+            chiefComplaint:
+              saved.chiefComplaint || payload.chiefComplaint || appointment.symptoms || '',
+          });
           if (emailResult.sent) {
             setNotice(
               `Prescription approved, saved, and emailed to ${recipient} from ayurveez@gmail.com.`
@@ -777,11 +811,13 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
             </span>
           </div>
           <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#9E7420]">
-            {isApproved
+            {isApproved && isQueueDone
               ? 'Approved & visible to patient'
-              : existingRx
-                ? 'Draft (private)'
-                : 'Medicos Assistant Checkup'}
+              : isApproved
+                ? 'Approved · Mark Done in Queue Status'
+                : existingRx
+                  ? 'Draft (private)'
+                  : 'Medicos Assistant Checkup'}
           </p>
         </div>
 
@@ -845,13 +881,15 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
       )}
 
       {/* Approved Read-only Prescription Pad View */}
-      {isApproved && existingRx && initialSnapshot ? (
+      {isApproved && existingRx && initialSnapshot && !isEditingApproved ? (
         <div className="space-y-4">
-          <div className="p-4 rounded-2xl bg-[#E3EFEA] border border-[#1B6650]/30 text-sm text-[#0D3B2E] flex flex-wrap items-center justify-between gap-3">
-            <span className="font-medium">
-              This prescription is approved and visible in {appointment.patientName}&apos;s portal.
-            </span>
-          </div>
+          {isQueueDone && (
+            <div className="p-4 rounded-2xl bg-[#E3EFEA] border border-[#1B6650]/30 text-sm text-[#0D3B2E] flex flex-wrap items-center justify-between gap-3">
+              <span className="font-medium">
+                This prescription is approved and visible in {appointment.patientName}&apos;s portal.
+              </span>
+            </div>
+          )}
           {followUpPanel}
           <PrescriptionPadView
             result={initialSnapshot.result}
@@ -870,15 +908,15 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
             confirmedInvestigations={initialSnapshot.confirmedInvestigations}
             confirmedModernMedicines={initialSnapshot.confirmedModernMedicines}
             selectedAcharya={initialSnapshot.selectedAcharya}
-            onBack={onBack}
-            backLabel="Back to queue"
+            onBack={() => setIsEditingApproved(true)}
+            backLabel="Back to Prescription"
             dateOverride={existingRx.date}
             doctorInfo={doctorInfo}
             customFooterNote="Official Ayurvedic teleconsultation prescription verified and approved by the consulting physician. In case of emergency, please visit the nearest hospital."
             isEmbedded
           />
         </div>
-      ) : isApproved && existingRx ? (
+      ) : isApproved && existingRx && !initialSnapshot ? (
         <div className="space-y-4">
           {followUpPanel}
           <div className="p-6 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] space-y-4">
@@ -929,12 +967,12 @@ export const ConsultationView: React.FC<ConsultationViewProps> = ({
             clinicalImageUploadedAt: appointment.clinicalImageUploadedAt,
             clinicalImageExpiresAt: appointment.clinicalImageExpiresAt,
           }}
-          initialSnapshot={initialSnapshot}
+          initialSnapshot={isEditingApproved ? editorInitialSnapshot : initialSnapshot}
           doctorInfo={doctorInfo}
           dateOverride={appointment.date}
           customFooterNote="Official Ayurvedic teleconsultation prescription verified and approved by the consulting physician. In case of emergency, please visit the nearest hospital."
           onSaveDraftPrescription={(p) => handleMedicosSave(p, 'draft')}
-          saveDraftBusy={false}
+          saveDraftBusy={savingMode !== null}
           followUpSlot={followUpPanel}
           followUpDurationLabel={computedFollowUp.label}
           followUpDateIso={computedFollowUp.dueIso}

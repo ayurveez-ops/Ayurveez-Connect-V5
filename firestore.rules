@@ -1649,6 +1649,15 @@ service cloud.firestore {
             isOptString(incoming(), 'rejectionEmailError', 400)
           ) ||
           (
+            existing().doctorId == request.auth.uid &&
+            isApprovedDoctor(request.auth.uid) &&
+            existing().get('paymentStatus', 'verified') == 'verified' &&
+            existing().status in ['confirmed', 'booked', 'waiting', 'in_consultation', 'done'] &&
+            incoming().status in ['confirmed', 'booked', 'waiting', 'in_consultation', 'done'] &&
+            isOptString(incoming(), 'consultationLink', 400) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'consultationLink', 'updatedAt'])
+          ) ||
+          (
             isValidAppointment(incoming(), appointmentId) &&
             incoming().appointmentId == existing().appointmentId &&
             incoming().doctorId == existing().doctorId &&
@@ -1664,7 +1673,7 @@ service cloud.firestore {
                     existing().doctorId == request.auth.uid &&
                     isApprovedDoctor(request.auth.uid) &&
                     existing().get('paymentStatus', 'verified') == 'verified' &&
-                    existing().status in ['confirmed', 'booked', 'waiting', 'in_consultation'] &&
+                    existing().status in ['confirmed', 'booked', 'waiting', 'in_consultation', 'done'] &&
                     incoming().status in ['confirmed', 'booked', 'waiting', 'in_consultation', 'done'] &&
                     incoming().diff(existing()).affectedKeys().hasOnly(['status', 'consultationLink', 'updatedAt'])
                   ) ||
@@ -1797,7 +1806,11 @@ service cloud.firestore {
             isApprovedDoctor(request.auth.uid) &&
             incoming().status == 'approved' &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'followUpDays', 'followUpDuration', 'updatedAt'
+              'notes', 'chiefComplaint', 'diagnosis', 'medicines', 'prescribedInvestigations',
+              'dietAdvice', 'lifestyleAdvice',
+              'aiDraftUsed', 'prakriti', 'agni', 'kostha', 'selectedAcharya', 'medicosData',
+              'followUpDays', 'followUpDuration',
+              'clinicName', 'clinicAddress', 'clinicPhone', 'updatedAt'
             ])
           )
         );

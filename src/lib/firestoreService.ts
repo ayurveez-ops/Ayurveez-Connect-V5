@@ -3233,9 +3233,6 @@ export async function savePrescriptionRecord(payload: {
         clinicPhone: (payload.appointment.clinicPhone || payload.doctor.clinics[0]?.phone || '').trim().slice(0, 40),
         updatedAt: serverTimestamp(),
       });
-      if (payload.status === 'approved') {
-        await updateAppointmentByDoctor(payload.appointment.appointmentId, { status: 'done' });
-      }
       const updatedSnap = await getDoc(rxRef);
       return updatedSnap.data() as Prescription;
     }
@@ -3270,9 +3267,6 @@ export async function savePrescriptionRecord(payload: {
       updatedAt: serverTimestamp(),
     };
     await setDoc(rxRef, record);
-    if (payload.status === 'approved') {
-      await updateAppointmentByDoctor(payload.appointment.appointmentId, { status: 'done' });
-    }
     return record as Prescription;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);

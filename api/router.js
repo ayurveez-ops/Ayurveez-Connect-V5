@@ -520,7 +520,7 @@ var AMOUNT_LOCK_TTL_MS = 48 * 60 * 60 * 1e3;
 var MIN_LEAD_TIME_MS = 6 * 60 * 60 * 1e3;
 var WEBHOOK_TIMESTAMP_TOLERANCE_MS = 5 * 60 * 1e3;
 function getPublicSiteUrl() {
-  return (process.env.PUBLIC_SITE_URL || "https://ayurveez-connect.vercel.app").replace(
+  return (process.env.PUBLIC_SITE_URL || "https://ayurveez.in").replace(
     /\/+$/,
     ""
   );
@@ -1078,13 +1078,19 @@ async function sendPrescriptionEmail(input) {
   const storeUrl = `https://wa.me/918271890090?text=${encodeURIComponent(orderWaText)}`;
   const safeStoreUrlAttr = escapeHtml(storeUrl);
   const safeRxId = String(input.prescriptionId || "").trim();
-  const safeSlug = String(input.doctorSlug || "").trim().toLowerCase().replace(/[^a-z0-9-]/g, "");
-  const computedRxUrl = safeRxId ? safeSlug ? `${siteUrl}/dr/${safeSlug}?${new URLSearchParams({
-    ...safeBookingId ? { booking: safeBookingId } : {},
-    rx: safeRxId
-  }).toString()}` : `${siteUrl}/rx/${encodeURIComponent(safeRxId)}` : siteUrl;
+  const computedRxUrl = safeRxId ? `${siteUrl}/rx/${encodeURIComponent(safeRxId)}` : siteUrl;
   const candidateRxUrl = String(input.prescriptionUrl || "").trim();
-  const prescriptionUrl = /^https?:\/\//i.test(candidateRxUrl) ? candidateRxUrl : computedRxUrl;
+  let prescriptionUrl = computedRxUrl;
+  if (candidateRxUrl) {
+    try {
+      const parsedCandidate = new URL(candidateRxUrl);
+      const parsedSite = new URL(siteUrl);
+      if ((parsedCandidate.protocol === "https:" || parsedCandidate.protocol === "http:") && parsedCandidate.host.toLowerCase() === parsedSite.host.toLowerCase()) {
+        prescriptionUrl = candidateRxUrl;
+      }
+    } catch {
+    }
+  }
   const safePrescriptionUrlAttr = escapeHtml(prescriptionUrl);
   const computedHealthReportUrl = cleanInvestigations.length > 0 ? (() => {
     const candidate = String(input.healthReportUrl || "").trim();

@@ -613,14 +613,7 @@ const AppShell: React.FC = () => {
             doctor={doctorProfile}
             onBack={() => navigate({ view: 'doctor_queue' })}
             onApproved={() => {
-              setActiveConsultation((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      appointment: { ...prev.appointment, status: 'done' },
-                    }
-                  : null
-              );
+              // Keep appointment status unchanged until the doctor marks Done in Queue Status.
             }}
           />
         );
