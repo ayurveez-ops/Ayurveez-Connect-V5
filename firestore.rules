@@ -32,9 +32,12 @@ service cloud.firestore {
       return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
     }
     function isRecentTimestamp(ts) {
-      return ts is timestamp &&
-        ts >= request.time - duration.value(10, 'm') &&
-        ts <= request.time + duration.value(10, 'm');
+      return ts is timestamp && (
+        ts == request.time || (
+          ts >= request.time - duration.value(10, 'm') &&
+          ts <= request.time + duration.value(10, 'm')
+        )
+      );
     }
     function isAdmin() {
       return isVerified() && (
@@ -610,6 +613,59 @@ service cloud.firestore {
         (!('payoutAmount' in data) || (data.payoutAmount is number && data.payoutAmount >= 0 && data.payoutAmount <= 50000)) &&
         isOptString(data, 'payoutReference', 120) &&
         isOptString(data, 'payoutDate', 20) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAppointmentCreate(data, appointmentId) {
+      return data.keys().hasAll(['appointmentId', 'lockId', 'doctorId', 'doctorName', 'doctorSlug', 'patientId', 'patientName', 'patientAge', 'patientGender', 'symptoms', 'consentGiven', 'date', 'slot', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'appointmentId', 'bookingId', 'lockId', 'amountLockId', 'doctorId', 'doctorName', 'doctorSlug',
+          'clinicName', 'clinicAddress', 'clinicPhone', 'consultationMode', 'onlineCallType',
+          'patientId', 'patientName', 'patientEmail', 'patientMobile', 'whatsappNumber', 'messageConsent',
+          'patientAge', 'patientHeightCm', 'patientWeightKg', 'patientBmi', 'patientGender',
+          'visitType', 'symptomDuration',
+          'symptoms', 'medicalHistory', 'driveRecordsUrl',
+          'clinicalImageDataUrl', 'clinicalImageName', 'clinicalImageUploadedAt', 'clinicalImageExpiresAt',
+          'isFreeFollowUp', 'followUpOfAppointmentId',
+          'consentGiven', 'date', 'slot', 'status', 'consultationLink',
+          'paymentStatus', 'consultationFee', 'platformFeePct', 'platformFee', 'roundUpDiff',
+          'discountPaise', 'discountAmount',
+          'uniquePaise', 'matchingAmount', 'totalPayable', 'amountPaise',
+          'paymentSubmittedAt', 'verificationEmailStatus', 'rejectionEmailStatus',
+          'payoutStatus', 'payoutAmount', 'payoutReference', 'payoutDate',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.appointmentId == appointmentId &&
+        isValidId(data.lockId) &&
+        isValidId(data.doctorId) &&
+        data.doctorName is string && data.doctorName.size() >= 1 && data.doctorName.size() <= 120 &&
+        isValidSlug(data.doctorSlug) &&
+        data.patientId == request.auth.uid &&
+        data.patientName is string && data.patientName.size() >= 1 && data.patientName.size() <= 120 &&
+        data.patientEmail is string && data.patientEmail.size() >= 3 && data.patientEmail.size() <= 200 &&
+        data.whatsappNumber is string && data.whatsappNumber.matches('^[0-9]{10}$') &&
+        data.messageConsent == true &&
+        data.consentGiven == true &&
+        data.patientAge is number && data.patientAge >= 0 && data.patientAge <= 120 &&
+        data.patientGender in ['Female', 'Male', 'Other'] &&
+        data.symptoms is string && data.symptoms.size() >= 2 && data.symptoms.size() <= 1000 &&
+        isOptString(data, 'medicalHistory', 1000) &&
+        isValidDate(data.date) &&
+        data.slot is string && data.slot.size() >= 1 && data.slot.size() <= 30 &&
+        data.status in ['payment_pending', 'confirmed'] &&
+        data.payoutStatus == 'unpaid' &&
+        (!('paymentStatus' in data) || data.paymentStatus in ['pending', 'verified']) &&
+        (!('consultationFee' in data) || (data.consultationFee is number && data.consultationFee >= 0 && data.consultationFee <= 50000)) &&
+        (!('platformFeePct' in data) || (data.platformFeePct is number && data.platformFeePct >= 0 && data.platformFeePct <= 50)) &&
+        (!('platformFee' in data) || (data.platformFee is number && data.platformFee >= 0 && data.platformFee <= 25000)) &&
+        (!('discountPaise' in data) || (data.discountPaise is number && data.discountPaise >= 0 && data.discountPaise <= 99)) &&
+        (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 1)) &&
+        (!('totalPayable' in data) || (data.totalPayable is number && data.totalPayable >= 0 && data.totalPayable <= 100000)) &&
+        (!('amountPaise' in data) || (data.amountPaise is number && data.amountPaise >= 0 && data.amountPaise <= 10000099)) &&
+        (!('payoutAmount' in data) || (data.payoutAmount is number && data.payoutAmount >= 0 && data.payoutAmount <= 50000)) &&
+        (!('driveRecordsUrl' in data) || (data.driveRecordsUrl is string && data.driveRecordsUrl.size() <= 500 && (data.driveRecordsUrl == '' || data.driveRecordsUrl.matches('^https://.*')))) &&
+        (!('clinicalImageDataUrl' in data) || (data.clinicalImageDataUrl is string && data.clinicalImageDataUrl.size() <= 350000 && (data.clinicalImageDataUrl == '' || data.clinicalImageDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*')))) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -1435,12 +1491,7 @@ service cloud.firestore {
       allow create: if isVerified() &&
         isNotBlocked(request.auth.uid) &&
         isValidId(appointmentId) &&
-        isValidAppointment(incoming(), appointmentId) &&
-        incoming().patientId == request.auth.uid &&
-        incoming().payoutStatus == 'unpaid' &&
-        incoming().messageConsent == true &&
-        incoming().patientEmail is string && incoming().patientEmail.size() >= 3 &&
-        incoming().whatsappNumber is string && incoming().whatsappNumber.matches('^[0-9]{10}$') &&
+        isValidAppointmentCreate(incoming(), appointmentId) &&
         isRecentTimestamp(incoming().createdAt) &&
         isRecentTimestamp(incoming().updatedAt) &&
         (
