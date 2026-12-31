@@ -72,8 +72,10 @@ import {
 } from '../lib/types';
 import {
   clearVerifiedAppointmentsByAdmin,
+  extractPgOrderBookingIds,
   listPgOrdersForAdmin,
   listPgProductsForAdmin,
+  syncLinkedAppointmentPayment,
 } from '../lib/pgFirestoreService';
 import {
   fmtInrPaise,
@@ -282,6 +284,7 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
   const [clearingVerifiedApts, setClearingVerifiedApts] = useState(false);
   const [deleteAptTarget, setDeleteAptTarget] = useState<Appointment | null>(null);
   const [deletingApt, setDeletingApt] = useState(false);
+  const [syncingGatewayQueue, setSyncingGatewayQueue] = useState(false);
 
   const handleConfirmDeleteApt = async () => {
     if (!deleteAptTarget) return;
@@ -904,6 +907,61 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
       (!a.paymentStatus && a.status !== 'payment_pending' && a.status !== 'cancelled')
   );
   const rejectedList = appointments.filter((a) => a.paymentStatus === 'rejected');
+
+  const outOfSyncPending = (() => {
+    const orderByBookingKey = new Map<string, PgOrder>();
+    for (const o of pgOrders) {
+      if (o.status !== 'VERIFIED' && o.status !== 'REJECTED') continue;
+      for (const key of extractPgOrderBookingIds(o)) {
+        const lower = key.toLowerCase();
+        if (!orderByBookingKey.has(lower)) orderByBookingKey.set(lower, o);
+      }
+    }
+    const matches: Array<{ apt: Appointment; order: PgOrder }> = [];
+    for (const apt of pendingList) {
+      const bKey = String(apt.bookingId || '').trim().toLowerCase();
+      const aKey = String(apt.appointmentId || '').trim().toLowerCase();
+      const order = (bKey && orderByBookingKey.get(bKey)) || (aKey && orderByBookingKey.get(aKey));
+      if (order) matches.push({ apt, order });
+    }
+    return matches;
+  })();
+
+  const handleSyncOutOfSyncPending = async () => {
+    if (outOfSyncPending.length === 0 || syncingGatewayQueue) return;
+    setSyncingGatewayQueue(true);
+    setError(null);
+    let okCount = 0;
+    const failures: string[] = [];
+    try {
+      for (const { apt, order } of outOfSyncPending) {
+        const decision = order.status === 'VERIFIED' ? 'verify' : 'reject';
+        const res = await syncLinkedAppointmentPayment(
+          order,
+          decision,
+          order.rejectionReason || undefined
+        );
+        if (res.synced) {
+          okCount += 1;
+        } else {
+          failures.push(
+            `${apt.bookingId || apt.appointmentId}: ${res.error || 'Could not update'}`
+          );
+        }
+      }
+      await loadData();
+      if (okCount > 0) {
+        flashNotice(
+          `Synced ${okCount} booking${okCount === 1 ? '' : 's'} with Payment Gateway status.`
+        );
+      }
+      if (failures.length > 0) {
+        setError(`Some bookings could not sync: ${failures.join(' | ')}`);
+      }
+    } finally {
+      setSyncingGatewayQueue(false);
+    }
+  };
 
   const totalCollected = verifiedList.reduce((sum, a) => sum + Number(a.totalPayable ?? 0), 0);
   const unpaidDoctorPayouts = verifiedList
@@ -1634,6 +1692,24 @@ export const AdminGatewayConsole: React.FC<AdminGatewayConsoleProps> = ({
                     </button>
                   )}
                 </div>
+
+                {outOfSyncPending.length > 0 && !readOnlyDashboard && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+                    <span>
+                      <strong>{outOfSyncPending.length}</strong> booking
+                      {outOfSyncPending.length === 1 ? ' is' : 's are'} already updated in Payment Gateway but still marked Pending here.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={syncingGatewayQueue}
+                      onClick={() => void handleSyncOutOfSyncPending()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] px-3 py-1.5 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncingGatewayQueue ? 'animate-spin' : ''}`} />
+                      <span>{syncingGatewayQueue ? 'Syncing...' : 'Sync Now'}</span>
+                    </button>
+                  </div>
+                )}
 
                 <div className="flex gap-2 overflow-x-auto pb-1 -mx-0.5 px-0.5">
                   <button

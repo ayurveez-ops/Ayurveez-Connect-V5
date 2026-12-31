@@ -21,6 +21,7 @@ import {
   handleGeminiDiagnosticInterview,
   handleGeminiMedical,
   handleGeminiShlokaSearch,
+  handleGeminiSuggestDiagnosis,
 } from './server/lib/geminiRoutes.ts';
 import type { ApiRequest, ApiResponse } from './server/lib/http.ts';
 
@@ -76,6 +77,7 @@ async function startServer() {
   app.post('/api/gemini/shloka-search', mount(handleGeminiShlokaSearch));
   app.post('/api/gemini/diagnostic-interview', mount(handleGeminiDiagnosticInterview));
   app.post('/api/gemini/analyze-image', mount(handleGeminiAnalyzeImage));
+  app.post('/api/gemini/suggest-diagnosis', mount(handleGeminiSuggestDiagnosis));
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

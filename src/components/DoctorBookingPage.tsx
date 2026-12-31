@@ -38,12 +38,14 @@ import {
   formatDisplayDate,
   formatInr,
   getEffectiveFollowUpFee,
+  getDoctorBlockedSlotsForDate,
   getFreeFollowUpExpiryIso,
   getMaxBookingIso,
   getScheduleForMode,
   getTodayIso,
   getWeekdayShort,
   isAfterMaxBookingDate,
+  isDoctorDateUnavailable,
   isEligibleForFreeFollowUp,
   isPastDate,
   isSlotBookable,
@@ -70,6 +72,7 @@ interface PatientSlotDropdownProps {
   slots: string[];
   selectedSlot: string;
   takenSlots: string[];
+  blockedSlots?: string[];
   selectedDate: string;
   now: Date;
   minLeadHours: number;
@@ -80,6 +83,7 @@ const PatientSlotDropdown: React.FC<PatientSlotDropdownProps> = ({
   slots,
   selectedSlot,
   takenSlots,
+  blockedSlots = [],
   selectedDate,
   now,
   minLeadHours,
@@ -108,9 +112,10 @@ const PatientSlotDropdown: React.FC<PatientSlotDropdownProps> = ({
 
   const availableCount = slots.filter((slot) => {
     const taken = takenSlots.includes(slot);
+    const blocked = blockedSlots.includes(slot);
     const past = isSlotInPast(selectedDate, slot, now);
     const tooSoon = !past && isSlotWithinLeadWindow(selectedDate, slot, now, minLeadHours);
-    return !taken && !past && !tooSoon;
+    return !taken && !blocked && !past && !tooSoon;
   }).length;
 
   return (
@@ -164,17 +169,20 @@ const PatientSlotDropdown: React.FC<PatientSlotDropdownProps> = ({
             <div className="max-h-64 overflow-y-auto p-1.5 space-y-1">
               {slots.map((slot) => {
                 const taken = takenSlots.includes(slot);
+                const blocked = blockedSlots.includes(slot);
                 const past = isSlotInPast(selectedDate, slot, now);
                 const tooSoon = !past && isSlotWithinLeadWindow(selectedDate, slot, now, minLeadHours);
-                const disabled = taken || past || tooSoon;
+                const disabled = taken || blocked || past || tooSoon;
                 const active = !disabled && selectedSlot === slot;
                 const statusText = past
                   ? 'Passed'
                   : tooSoon
                     ? `< ${minLeadHours}h notice`
-                    : taken
-                      ? 'Booked'
-                      : 'Available';
+                    : blocked
+                      ? 'Unavailable'
+                      : taken
+                        ? 'Booked'
+                        : 'Available';
                 return (
                   <button
                     key={slot}
@@ -582,12 +590,16 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
     const currentNow = new Date();
     const maxIso = getMaxBookingIso(currentNow);
     const currentWd = getWeekdayShort(selectedDate);
+    const currentBlocked = getDoctorBlockedSlotsForDate(doctor, selectedDate);
     const currentDateOk =
       initializedDefaultDateRef.current &&
       !isPastDate(selectedDate, currentNow) &&
       !isAfterMaxBookingDate(selectedDate, currentNow) &&
+      !isDoctorDateUnavailable(doctor, selectedDate) &&
       (!schedule.availableDays.length || schedule.availableDays.includes(currentWd)) &&
-      schedule.timeSlots.some((s) => isSlotBookable(selectedDate, s, currentNow));
+      schedule.timeSlots.some(
+        (s) => !currentBlocked.includes(s) && isSlotBookable(selectedDate, s, currentNow)
+      );
     if (currentDateOk) return;
     initializedDefaultDateRef.current = true;
     for (let offset = 0; offset < 32; offset++) {
@@ -598,10 +610,14 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
       );
       const iso = toIsoDate(candidate.getFullYear(), candidate.getMonth(), candidate.getDate());
       if (iso > maxIso) break;
+      if (isDoctorDateUnavailable(doctor, iso)) continue;
       const wd = getWeekdayShort(iso);
       const dayOk = !schedule.availableDays.length || schedule.availableDays.includes(wd);
       if (!dayOk) continue;
-      const hasOpenSlot = schedule.timeSlots.some((s) => isSlotBookable(iso, s, currentNow));
+      const blockedOnDay = getDoctorBlockedSlotsForDate(doctor, iso);
+      const hasOpenSlot = schedule.timeSlots.some(
+        (s) => !blockedOnDay.includes(s) && isSlotBookable(iso, s, currentNow)
+      );
       if (hasOpenSlot) {
         setSelectedDate(iso);
         setCalendarMonth({ year: candidate.getFullYear(), month: candidate.getMonth() });
@@ -695,8 +711,15 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
     if (isAfterMaxBookingDate(selectedDate, freshNow)) {
       return 'Bookings are only open up to 1 upcoming month.';
     }
+    if (doctor && isDoctorDateUnavailable(doctor, selectedDate)) {
+      return 'Doctor is unavailable on this date. Please choose another date.';
+    }
     if (!selectedSlot) {
       return 'Please pick an available time slot.';
+    }
+    if (doctor && getDoctorBlockedSlotsForDate(doctor, selectedDate).includes(selectedSlot)) {
+      setSelectedSlot('');
+      return 'That time slot is currently unavailable. Please choose another slot.';
     }
     if (isSlotInPast(selectedDate, selectedSlot, freshNow)) {
       setNow(freshNow);
@@ -1104,11 +1127,16 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
   const activeAvailableDays = activeSchedule.availableDays;
   const activeTimeSlots = activeSchedule.timeSlots;
   const weekday = getWeekdayShort(selectedDate);
-  const isDayAvailable = !activeAvailableDays.length || activeAvailableDays.includes(weekday);
+  const isLeaveDate = isDoctorDateUnavailable(doctor, selectedDate);
+  const blockedByDoctor = getDoctorBlockedSlotsForDate(doctor, selectedDate);
+  const isDayAvailable =
+    !isLeaveDate && (!activeAvailableDays.length || activeAvailableDays.includes(weekday));
   const noBookableSlotsToday =
     selectedDate === todayIso &&
     activeTimeSlots.length > 0 &&
-    activeTimeSlots.every((slot) => !isSlotBookable(selectedDate, slot, now));
+    activeTimeSlots.every(
+      (slot) => blockedByDoctor.includes(slot) || !isSlotBookable(selectedDate, slot, now)
+    );
 
   const goPrevMonth = () => {
     if (!canGoPrevMonth) return;
@@ -1802,8 +1830,10 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
                       const past = isPastDate(cell.iso, now);
                       const beyondMax = isAfterMaxBookingDate(cell.iso, now);
                       const wd = getWeekdayShort(cell.iso);
+                      const isDocLeave = isDoctorDateUnavailable(doctor, cell.iso);
                       const doctorOff =
-                        activeAvailableDays.length > 0 && !activeAvailableDays.includes(wd);
+                        isDocLeave ||
+                        (activeAvailableDays.length > 0 && !activeAvailableDays.includes(wd));
                       const isToday = cell.iso === todayIso;
                       const isSelected = cell.iso === selectedDate;
                       const disabled = past || beyondMax || doctorOff;
@@ -1823,9 +1853,11 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
                               ? 'Past date (unavailable)'
                               : beyondMax
                                 ? 'Bookings open up to 1 upcoming month only'
-                                : doctorOff
-                                  ? `Doctor unavailable on ${wd}`
-                                  : formatDisplayDate(cell.iso)
+                                : isDocLeave
+                                  ? 'Doctor unavailable (on leave)'
+                                  : doctorOff
+                                    ? `Doctor unavailable on ${wd}`
+                                    : formatDisplayDate(cell.iso)
                           }
                           className={`h-9 rounded-lg text-xs tabular-nums transition-all border ${
                             past
@@ -1870,7 +1902,9 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
             </div>
             {!isDayAvailable ? (
               <div className="p-4 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] text-sm text-[#7A3E1D]">
-                Doctor is not available on {weekday}. Please choose another day.
+                {isLeaveDate
+                  ? `Doctor is unavailable on ${formatDisplayDate(selectedDate)}. Please choose another date.`
+                  : `Doctor is not available on ${weekday}. Please choose another day.`}
               </div>
             ) : loadingSlots ? (
               <div className="h-12 rounded-xl bg-[#F2EBD9] animate-pulse" />
@@ -1885,6 +1919,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
                   slots={activeTimeSlots}
                   selectedSlot={selectedSlot}
                   takenSlots={takenSlots}
+                  blockedSlots={blockedByDoctor}
                   selectedDate={selectedDate}
                   now={now}
                   minLeadHours={MIN_BOOKING_LEAD_HOURS}

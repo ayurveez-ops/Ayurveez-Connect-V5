@@ -17,6 +17,7 @@ import {
   handleGeminiDiagnosticInterview,
   handleGeminiMedical,
   handleGeminiShlokaSearch,
+  handleGeminiSuggestDiagnosis,
 } from '../lib/geminiRoutes.ts';
 import { sendJson, type ApiRequest, type ApiResponse } from '../lib/http.ts';
 
@@ -129,6 +130,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     }
     if (pathname === '/api/gemini/analyze-image') {
       await handleGeminiAnalyzeImage(req, res);
+      return;
+    }
+    if (pathname === '/api/gemini/suggest-diagnosis') {
+      await handleGeminiSuggestDiagnosis(req, res);
       return;
     }
 

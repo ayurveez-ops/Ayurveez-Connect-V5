@@ -45,9 +45,11 @@ import {
   formatInr,
   formatStatusLabel,
   getEffectiveFollowUpFee,
+  getDoctorBlockedSlotsForDate,
   getFreeFollowUpExpiryIso,
   getScheduleForMode,
   getTodayIso,
+  isDoctorDateUnavailable,
   isEligibleForFreeFollowUp,
   isSafeHttpsUrl,
   stripSampleDraftLabel,
@@ -504,6 +506,10 @@ export const MyAppointmentsView: React.FC<{ navigate: (next: AppRoute) => void }
                 </label>
                 {loadingReschedule ? (
                   <div className="h-20 rounded-xl bg-[#F2EBD9] animate-pulse" />
+                ) : isDoctorDateUnavailable(rescheduleDoc, rescheduleDate) ? (
+                  <p className="text-xs text-rose-800 bg-rose-50 border border-rose-200 rounded-xl p-3">
+                    The doctor is unavailable on {formatDisplayDate(rescheduleDate)}. Please choose another date.
+                  </p>
                 ) : availableRescheduleSlots.length === 0 ? (
                   <p className="text-xs text-[#789087]">No slots listed for this doctor.</p>
                 ) : (
@@ -511,7 +517,11 @@ export const MyAppointmentsView: React.FC<{ navigate: (next: AppRoute) => void }
                     {availableRescheduleSlots.map((slot) => {
                       const isCurrent =
                         rescheduleDate === rescheduleApt.date && slot === rescheduleApt.slot;
-                      const isBooked = bookedSlots.has(slot) && !isCurrent;
+                      const isBlockedByDoc = getDoctorBlockedSlotsForDate(
+                        rescheduleDoc,
+                        rescheduleDate
+                      ).includes(slot);
+                      const isBooked = (bookedSlots.has(slot) || isBlockedByDoc) && !isCurrent;
                       const isSelected = rescheduleSlot === slot;
                       return (
                         <button
@@ -519,6 +529,7 @@ export const MyAppointmentsView: React.FC<{ navigate: (next: AppRoute) => void }
                           type="button"
                           disabled={isBooked || isCurrent}
                           onClick={() => setRescheduleSlot(slot)}
+                          title={isBlockedByDoc ? 'Doctor unavailable for this slot' : undefined}
                           className={`px-2.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
                             isSelected
                               ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E] cursor-pointer'

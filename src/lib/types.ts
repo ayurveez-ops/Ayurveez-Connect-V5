@@ -495,6 +495,8 @@ export interface DoctorPublic {
   availableDays: string[];
   timeSlots: string[];
   scheduleByMode?: ScheduleByMode;
+  unavailableDates?: string[];
+  unavailableSlotsByDate?: Record<string, string[]>;
   preferredLanguage?: string;
   languages?: string[];
   approvalStatus: ApprovalStatus;
@@ -959,6 +961,48 @@ export function getScheduleForMode(doctor: DoctorPublic, mode: ConsultationMode)
     availableDays: Array.isArray(doctor.availableDays) ? doctor.availableDays : [],
     timeSlots: Array.isArray(doctor.timeSlots) ? doctor.timeSlots : [],
   };
+}
+
+export function isDoctorDateUnavailable(
+  doctor: DoctorPublic | null | undefined,
+  isoDate: string
+): boolean {
+  if (!doctor || !isoDate) return false;
+  return Array.isArray(doctor.unavailableDates) && doctor.unavailableDates.includes(isoDate);
+}
+
+export function getDoctorBlockedSlotsForDate(
+  doctor: DoctorPublic | null | undefined,
+  isoDate: string
+): string[] {
+  if (!doctor || !isoDate) return [];
+  const map = doctor.unavailableSlotsByDate;
+  if (!map || typeof map !== 'object') return [];
+  const slots = map[isoDate];
+  return Array.isArray(slots) ? slots.filter((s): s is string => typeof s === 'string') : [];
+}
+
+export function getAllConfiguredDoctorSlots(doctor: DoctorPublic): string[] {
+  const set = new Set<string>();
+  (doctor.timeSlots || []).forEach((s) => {
+    if (s) set.add(s);
+  });
+  (['online', 'clinic', 'panchkarma'] as ConsultationMode[]).forEach((m) => {
+    (doctor.scheduleByMode?.[m]?.timeSlots || []).forEach((s) => {
+      if (s) set.add(s);
+    });
+  });
+  if (set.size === 0) {
+    return [...ALL_CLINIC_SLOTS];
+  }
+  return Array.from(set).sort((a, b) => {
+    const ai = ALL_CLINIC_SLOTS.indexOf(a);
+    const bi = ALL_CLINIC_SLOTS.indexOf(b);
+    if (ai >= 0 && bi >= 0) return ai - bi;
+    if (ai >= 0) return -1;
+    if (bi >= 0) return 1;
+    return a.localeCompare(b);
+  });
 }
 
 // -----------------------------------------------------------------------------

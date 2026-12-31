@@ -379,6 +379,8 @@ export async function updateDoctorScheduleAndClinics(
     availableDays?: string[];
     timeSlots?: string[];
     scheduleByMode?: ScheduleByMode;
+    unavailableDates?: string[];
+    unavailableSlotsByDate?: Record<string, string[]>;
     preferredLanguage?: string;
     languages?: string[];
     photoURL?: string;
@@ -441,6 +443,38 @@ export async function updateDoctorScheduleAndClinics(
         }
       });
       clean.scheduleByMode = sbm;
+    }
+    if (updates.unavailableDates !== undefined) {
+      const validDates = Array.from(
+        new Set(
+          updates.unavailableDates
+            .map((d) => String(d || '').trim())
+            .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+        )
+      )
+        .sort()
+        .slice(0, 120);
+      clean.unavailableDates = validDates;
+    }
+    if (updates.unavailableSlotsByDate !== undefined) {
+      const mapClean: Record<string, string[]> = {};
+      const entries = Object.entries(updates.unavailableSlotsByDate)
+        .filter(([dateKey]) => /^\d{4}-\d{2}-\d{2}$/.test(dateKey))
+        .sort(([a], [b]) => a.localeCompare(b));
+      for (const [dateKey, rawSlots] of entries) {
+        if (Object.keys(mapClean).length >= 60) break;
+        const cleanSlots = Array.from(
+          new Set(
+            (Array.isArray(rawSlots) ? rawSlots : [])
+              .map((s) => String(s || '').trim().slice(0, 40))
+              .filter(Boolean)
+          )
+        ).slice(0, 24);
+        if (cleanSlots.length > 0) {
+          mapClean[dateKey] = cleanSlots;
+        }
+      }
+      clean.unavailableSlotsByDate = mapClean;
     }
     if (updates.preferredLanguage !== undefined) {
       clean.preferredLanguage = updates.preferredLanguage.trim().slice(0, 60);
@@ -2038,6 +2072,7 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
       date: input.date,
       slot: input.slot.trim().slice(0, 30),
       active: true,
+      appointmentId,
       createdAt: now,
     };
     const record: Record<string, unknown> = {
@@ -2205,7 +2240,10 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
         'This booking ID has already been submitted. Please go back and request a new payment amount.'
       );
     }
-    if (existingLockSnap.exists()) {
+    if (
+      existingLockSnap.exists() &&
+      (existingLockSnap.data() as { active?: boolean }).active !== false
+    ) {
       throw new Error('This slot has just been booked. Please pick another time.');
     }
 
@@ -2266,7 +2304,7 @@ export async function bookAppointmentAtomic(input: BookAppointmentInput): Promis
       usedBatchFallback = true;
       commitStage = 'apt_fallback';
       const recheckLock = await getDoc(lockRef)
-        .then((s) => s.exists())
+        .then((s) => s.exists() && (s.data() as { active?: boolean }).active !== false)
         .catch(() => false);
       if (recheckLock) {
         throw new Error('This slot has just been booked. Please pick another time.');
@@ -2531,29 +2569,49 @@ async function sendAdminPaymentEmail(
     return { sent: false, configured: true, message: 'Admin session expired. Please sign in again.' };
   }
   try {
-    const idToken = await currentUser.getIdToken();
-    const res = await fetch('/api/admin/send-payment-email', {
+    const tokenResult = await currentUser.getIdTokenResult();
+    let idToken =
+      tokenResult.claims?.email_verified === true
+        ? tokenResult.token
+        : await currentUser.getIdToken(true);
+
+    const payloadJson = JSON.stringify({
+      type,
+      patientEmail: apt.patientEmail || '',
+      patientName: apt.patientName,
+      bookingId: apt.bookingId || apt.appointmentId,
+      doctorName: apt.doctorName,
+      date: apt.date,
+      slot: apt.slot,
+      consultationMode: apt.consultationMode || 'online',
+      clinicName: apt.clinicName || '',
+      clinicAddress: apt.clinicAddress || '',
+      meetingLink,
+      totalPayable: apt.totalPayable,
+      rejectionReason,
+    });
+
+    let res = await fetch('/api/admin/send-payment-email', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${idToken}`,
+        'X-Firebase-Id-Token': idToken,
       },
-      body: JSON.stringify({
-        type,
-        patientEmail: apt.patientEmail || '',
-        patientName: apt.patientName,
-        bookingId: apt.bookingId || apt.appointmentId,
-        doctorName: apt.doctorName,
-        date: apt.date,
-        slot: apt.slot,
-        consultationMode: apt.consultationMode || 'online',
-        clinicName: apt.clinicName || '',
-        clinicAddress: apt.clinicAddress || '',
-        meetingLink,
-        totalPayable: apt.totalPayable,
-        rejectionReason,
-      }),
+      body: payloadJson,
     });
+    if (res.status === 401) {
+      idToken = await currentUser.getIdToken(true);
+      res = await fetch('/api/admin/send-payment-email', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+          'X-Firebase-Id-Token': idToken,
+        },
+        body: payloadJson,
+      });
+    }
     const data = (await res.json().catch(() => ({}))) as {
       sent?: boolean;
       configured?: boolean;
@@ -4043,13 +4101,18 @@ export async function rescheduleAppointmentByPatient(input: {
   }
 
   const aptRef = doc(db, 'appointments', appointment.appointmentId);
+  const oldLockRef = appointment.lockId ? doc(db, 'slot_locks', appointment.lockId) : null;
   const newLockRef = doc(db, 'slot_locks', newLockId);
   const path = `appointments/${appointment.appointmentId}`;
 
   try {
     return await runTransaction(db, async (tx) => {
       const existingLock = await tx.get(newLockRef);
-      if (existingLock.exists()) {
+      const oldLockSnap = oldLockRef ? await tx.get(oldLockRef) : null;
+      if (
+        existingLock.exists() &&
+        (existingLock.data() as { active?: boolean }).active !== false
+      ) {
         throw new Error('This time slot is already booked. Please choose another available slot.');
       }
       const now = serverTimestamp();
@@ -4058,6 +4121,7 @@ export async function rescheduleAppointmentByPatient(input: {
         date: newDate,
         slot: cleanSlot,
         active: true,
+        appointmentId: appointment.appointmentId,
         createdAt: now,
       });
       const prevStamp = `${appointment.date} ${appointment.slot}`.slice(0, 60);
@@ -4068,6 +4132,17 @@ export async function rescheduleAppointmentByPatient(input: {
         rescheduledFrom: prevStamp,
         updatedAt: now,
       });
+      if (
+        oldLockRef &&
+        oldLockSnap &&
+        oldLockSnap.exists() &&
+        (oldLockSnap.data() as { active?: boolean }).active !== false
+      ) {
+        tx.update(oldLockRef, {
+          active: false,
+          appointmentId: appointment.appointmentId,
+        });
+      }
       return {
         ...appointment,
         date: newDate,
@@ -4103,13 +4178,18 @@ export async function rescheduleAppointmentByDoctor(input: {
   }
 
   const aptRef = doc(db, 'appointments', appointment.appointmentId);
+  const oldLockRef = appointment.lockId ? doc(db, 'slot_locks', appointment.lockId) : null;
   const newLockRef = doc(db, 'slot_locks', newLockId);
   const path = `appointments/${appointment.appointmentId}`;
 
   try {
     return await runTransaction(db, async (tx) => {
       const existingLock = await tx.get(newLockRef);
-      if (existingLock.exists()) {
+      const oldLockSnap = oldLockRef ? await tx.get(oldLockRef) : null;
+      if (
+        existingLock.exists() &&
+        (existingLock.data() as { active?: boolean }).active !== false
+      ) {
         throw new Error('This time slot is already booked. Please choose another available slot.');
       }
       const now = serverTimestamp();
@@ -4118,6 +4198,7 @@ export async function rescheduleAppointmentByDoctor(input: {
         date: newDate,
         slot: cleanSlot,
         active: true,
+        appointmentId: appointment.appointmentId,
         createdAt: now,
       });
       const prevStamp = `${appointment.date} ${appointment.slot}`.slice(0, 60);
@@ -4128,6 +4209,17 @@ export async function rescheduleAppointmentByDoctor(input: {
         rescheduledFrom: prevStamp,
         updatedAt: now,
       });
+      if (
+        oldLockRef &&
+        oldLockSnap &&
+        oldLockSnap.exists() &&
+        (oldLockSnap.data() as { active?: boolean }).active !== false
+      ) {
+        tx.update(oldLockRef, {
+          active: false,
+          appointmentId: appointment.appointmentId,
+        });
+      }
       return {
         ...appointment,
         date: newDate,
@@ -4191,7 +4283,10 @@ export async function bookFreeFollowUpAppointment(
   try {
     return await runTransaction(db, async (tx) => {
       const existingLock = await tx.get(lockRef);
-      if (existingLock.exists()) {
+      if (
+        existingLock.exists() &&
+        (existingLock.data() as { active?: boolean }).active !== false
+      ) {
         throw new Error('This time slot has just been booked. Please select another slot.');
       }
       const now = serverTimestamp();
@@ -4200,6 +4295,7 @@ export async function bookFreeFollowUpAppointment(
         date: input.date,
         slot: input.slot.trim().slice(0, 30),
         active: true,
+        appointmentId,
         createdAt: now,
       });
 

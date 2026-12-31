@@ -29,6 +29,7 @@ import {
   type PgSettings,
   type PgStoreData,
 } from './pgTypes';
+import type { Appointment } from './types';
 
 function tsToIso(value: unknown): string {
   if (value instanceof Timestamp) return value.toDate().toISOString();
@@ -502,33 +503,157 @@ export async function clearVerifiedAppointmentsByAdmin(appointmentIds: string[])
   }
 }
 
+export interface SyncLinkedAppointmentResult {
+  synced: boolean;
+  matched: boolean;
+  alreadySynced?: boolean;
+  appointmentId?: string;
+  updatedAppointment?: Appointment;
+  emailResult?: { sent: boolean; configured: boolean; message: string };
+  error?: string;
+}
+
+/**
+ * Extracts possible consultation booking/appointment IDs from a PG order in priority order.
+ */
+export function extractPgOrderBookingIds(order: PgOrder): string[] {
+  const candidates: string[] = [];
+  const push = (raw?: string) => {
+    const clean = String(raw || '').trim();
+    if (!clean || !/^[a-zA-Z0-9_-]{1,160}$/.test(clean)) return;
+    if (!candidates.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+      candidates.push(clean);
+    }
+  };
+  push(order.bookingId);
+  push(order.orderNumber);
+  const titleMatches = String(order.productName || '').match(/\bAVZ-[A-Z0-9-]+\b/gi) || [];
+  for (const m of titleMatches) push(m);
+  return candidates;
+}
+
+function formatSyncError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Unknown error');
+  if (raw.startsWith('{') && raw.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: unknown; path?: unknown };
+      const msg = typeof parsed.error === 'string' && parsed.error.trim() ? parsed.error.trim() : raw;
+      const p = typeof parsed.path === 'string' && parsed.path.trim() ? ` (${parsed.path.trim()})` : '';
+      return `${msg}${p}`;
+    } catch {
+      return raw;
+    }
+  }
+  return raw;
+}
+
 /**
  * When an admin verifies or rejects a built-in PG order linked to a doctor consultation
- * (via bookingId), keep the corresponding /appointments record synced inside this app.
+ * (via bookingId, orderNumber, or title reference), keep the corresponding /appointments
+ * record synced inside this app.
  */
 export async function syncLinkedAppointmentPayment(
   order: PgOrder,
   decision: 'verify' | 'reject',
-  reason?: string
-): Promise<boolean> {
-  if (!order.bookingId) return false;
+  reason?: string,
+  meetingLink?: string
+): Promise<SyncLinkedAppointmentResult> {
+  const candidates = extractPgOrderBookingIds(order);
+  if (candidates.length === 0) {
+    return { synced: false, matched: false };
+  }
+
+  let matchedApt: Appointment | null = null;
   try {
-    const appointments = await listAllAppointmentsForAdmin();
-    const match = appointments.find(
-      (a) => a.bookingId === order.bookingId || a.appointmentId === order.bookingId
-    );
-    if (!match) return false;
-    if (decision === 'verify') {
-      await adminVerifyAppointmentPayment(match, match.consultationLink || '');
-    } else {
-      await adminRejectAppointmentPayment(
-        match,
-        reason || 'Payment credit not found'
-      );
+    // 1. Direct O(1) lookup by document ID (avoids the limit(250) cap).
+    for (const candidate of candidates) {
+      try {
+        const snap = await getDoc(doc(db, 'appointments', candidate));
+        if (snap.exists()) {
+          matchedApt = snap.data() as Appointment;
+          break;
+        }
+      } catch {
+        // Continue to next candidate / fallback scan
+      }
     }
-    return true;
-  } catch {
-    return false;
+
+    // 2. Fallback scan matching trimmed / case-insensitive bookingId or appointmentId.
+    if (!matchedApt) {
+      const lowerSet = new Set(candidates.map((c) => c.toLowerCase()));
+      const appointments = await listAllAppointmentsForAdmin();
+      matchedApt =
+        appointments.find((a) => {
+          const bId = String(a.bookingId || '').trim().toLowerCase();
+          const aId = String(a.appointmentId || '').trim().toLowerCase();
+          return (bId && lowerSet.has(bId)) || (aId && lowerSet.has(aId));
+        }) || null;
+    }
+
+    if (!matchedApt) {
+      return { synced: false, matched: false };
+    }
+
+    const nextLink = (meetingLink !== undefined ? meetingLink : matchedApt.consultationLink || '').trim();
+
+    if (
+      decision === 'verify' &&
+      matchedApt.paymentStatus === 'verified' &&
+      matchedApt.status !== 'payment_pending' &&
+      (meetingLink === undefined || nextLink === (matchedApt.consultationLink || '').trim())
+    ) {
+      return {
+        synced: true,
+        matched: true,
+        alreadySynced: true,
+        appointmentId: matchedApt.appointmentId,
+        updatedAppointment: matchedApt,
+      };
+    }
+
+    if (
+      decision === 'reject' &&
+      matchedApt.paymentStatus === 'rejected' &&
+      matchedApt.status === 'cancelled'
+    ) {
+      return {
+        synced: true,
+        matched: true,
+        alreadySynced: true,
+        appointmentId: matchedApt.appointmentId,
+        updatedAppointment: matchedApt,
+      };
+    }
+
+    if (decision === 'verify') {
+      const { updated, emailResult } = await adminVerifyAppointmentPayment(matchedApt, nextLink);
+      return {
+        synced: true,
+        matched: true,
+        appointmentId: updated.appointmentId,
+        updatedAppointment: updated,
+        emailResult,
+      };
+    }
+
+    const { updated, emailResult } = await adminRejectAppointmentPayment(
+      matchedApt,
+      reason || 'Payment credit not found'
+    );
+    return {
+      synced: true,
+      matched: true,
+      appointmentId: updated.appointmentId,
+      updatedAppointment: updated,
+      emailResult,
+    };
+  } catch (err) {
+    return {
+      synced: false,
+      matched: Boolean(matchedApt),
+      appointmentId: matchedApt?.appointmentId,
+      error: formatSyncError(err),
+    };
   }
 }
 

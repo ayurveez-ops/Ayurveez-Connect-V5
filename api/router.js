@@ -239,20 +239,27 @@ function readConfigFromDisk() {
 }
 function getFirebaseConfig() {
   if (cachedCfg) return cachedCfg;
+  const parsed = readConfigFromDisk();
+  const fileProjectId = String(parsed?.projectId || "").trim();
+  const fileDbId = String(parsed?.firestoreDatabaseId || "").trim();
   const envProjectId = (process.env.FIREBASE_PROJECT_ID || "").trim();
   const envDbId = (process.env.FIREBASE_DATABASE_ID || "").trim();
+  if (fileProjectId) {
+    if (envProjectId && envProjectId !== fileProjectId) {
+      console.warn(
+        `[firebaseAuth] Ignoring stale FIREBASE_PROJECT_ID (${envProjectId}); using firebase-applet-config.json projectId (${fileProjectId}).`
+      );
+    }
+    cachedCfg = {
+      projectId: fileProjectId,
+      firestoreDatabaseId: fileDbId || envDbId || "(default)"
+    };
+    return cachedCfg;
+  }
   if (envProjectId) {
     cachedCfg = {
       projectId: envProjectId,
       firestoreDatabaseId: envDbId || "(default)"
-    };
-    return cachedCfg;
-  }
-  const parsed = readConfigFromDisk();
-  if (parsed) {
-    cachedCfg = {
-      projectId: String(parsed.projectId || "").trim(),
-      firestoreDatabaseId: String(parsed.firestoreDatabaseId || "(default)").trim()
     };
     return cachedCfg;
   }
@@ -290,17 +297,17 @@ async function getGoogleSecureTokenCerts(forceRefresh = false) {
   };
   return keys;
 }
-async function verifyFirebaseIdToken(token, projectId) {
+async function verifyFirebaseIdTokenWithReason(token, projectId) {
   const parts = token.split(".");
-  if (parts.length !== 3) return null;
+  if (parts.length !== 3) return { decoded: null, reason: "invalid_format" };
   const [headerB64, payloadB64, signatureB64] = parts;
-  if (!headerB64 || !payloadB64 || !signatureB64) return null;
+  if (!headerB64 || !payloadB64 || !signatureB64) return { decoded: null, reason: "invalid_format" };
   const header = decodeBase64UrlJson(headerB64);
   const payload = decodeBase64UrlJson(payloadB64);
-  if (!header || !payload) return null;
-  if (header.alg !== "RS256") return null;
+  if (!header || !payload) return { decoded: null, reason: "invalid_json" };
+  if (header.alg !== "RS256") return { decoded: null, reason: "bad_alg" };
   const kid = typeof header.kid === "string" ? header.kid.trim() : "";
-  if (!kid) return null;
+  if (!kid) return { decoded: null, reason: "missing_kid" };
   const nowSec = Math.floor(Date.now() / 1e3);
   const exp = Number(payload.exp);
   const iat = Number(payload.iat);
@@ -308,58 +315,165 @@ async function verifyFirebaseIdToken(token, projectId) {
   const sub = typeof payload.sub === "string" ? payload.sub.trim() : "";
   const aud = typeof payload.aud === "string" ? payload.aud.trim() : "";
   const iss = typeof payload.iss === "string" ? payload.iss.trim() : "";
-  if (!Number.isFinite(exp) || exp <= nowSec) return null;
-  if (!Number.isFinite(iat) || iat > nowSec + 60) return null;
-  if (authTime !== void 0 && (!Number.isFinite(authTime) || authTime > nowSec + 60)) {
-    return null;
+  if (!Number.isFinite(exp) || exp <= nowSec) {
+    console.warn("[firebaseAuth] Token expired or missing exp.");
+    return { decoded: null, reason: "expired" };
   }
-  if (!sub || sub.length > 128) return null;
-  if (aud !== projectId) return null;
-  if (iss !== `https://securetoken.google.com/${projectId}`) return null;
-  let certs = await getGoogleSecureTokenCerts(false);
+  if (!Number.isFinite(iat) || iat > nowSec + 300) {
+    console.warn("[firebaseAuth] Token iat is in the future beyond tolerance.");
+    return { decoded: null, reason: "future_iat" };
+  }
+  if (authTime !== void 0 && (!Number.isFinite(authTime) || authTime > nowSec + 300)) {
+    console.warn("[firebaseAuth] Token auth_time is in the future beyond tolerance.");
+    return { decoded: null, reason: "future_auth_time" };
+  }
+  if (!sub || sub.length > 128) {
+    console.warn("[firebaseAuth] Token missing valid sub.");
+    return { decoded: null, reason: "missing_sub" };
+  }
+  if (aud !== projectId) {
+    console.warn(`[firebaseAuth] Token audience mismatch (expected ${projectId}, got ${aud}).`);
+    return { decoded: null, reason: `aud_mismatch: expected=${projectId}, got=${aud || "empty"}` };
+  }
+  if (iss !== `https://securetoken.google.com/${projectId}`) {
+    console.warn(`[firebaseAuth] Token issuer mismatch (expected https://securetoken.google.com/${projectId}, got ${iss}).`);
+    return { decoded: null, reason: `iss_mismatch: expected=${projectId}` };
+  }
+  let certs;
+  try {
+    certs = await getGoogleSecureTokenCerts(false);
+  } catch (err) {
+    console.error("[firebaseAuth] Cert fetch failed:", err);
+    return { decoded: null, reason: "cert_fetch_failed" };
+  }
   let certPem = certs[kid];
   if (!certPem) {
-    certs = await getGoogleSecureTokenCerts(true);
-    certPem = certs[kid];
+    try {
+      certs = await getGoogleSecureTokenCerts(true);
+      certPem = certs[kid];
+    } catch (err) {
+      console.error("[firebaseAuth] Cert refresh failed:", err);
+      return { decoded: null, reason: "cert_fetch_failed" };
+    }
   }
-  if (!certPem) return null;
+  if (!certPem) {
+    console.warn(`[firebaseAuth] No matching Google public cert for kid=${kid}.`);
+    return { decoded: null, reason: "missing_cert" };
+  }
   const verifier = crypto.createVerify("RSA-SHA256");
   verifier.update(`${headerB64}.${payloadB64}`, "utf8");
   verifier.end();
   const signatureBuf = Buffer.from(signatureB64, "base64url");
   const isValid = verifier.verify(certPem, signatureBuf);
-  if (!isValid) return null;
+  if (!isValid) {
+    console.warn("[firebaseAuth] Token signature verification failed.");
+    return { decoded: null, reason: "bad_signature" };
+  }
   return {
-    ...payload,
-    uid: sub,
-    sub,
-    aud,
-    iss,
-    exp,
-    iat,
-    auth_time: authTime,
-    email: typeof payload.email === "string" ? payload.email : void 0,
-    email_verified: payload.email_verified === true
+    reason: "ok",
+    decoded: {
+      ...payload,
+      uid: sub,
+      sub,
+      aud,
+      iss,
+      exp,
+      iat,
+      auth_time: authTime,
+      email: typeof payload.email === "string" ? payload.email : void 0,
+      email_verified: payload.email_verified === true
+    }
   };
 }
-async function verifyBearerToken(req) {
+function getBearerCandidates(req) {
+  const out = [];
+  const custom = getHeader(req, "x-firebase-id-token");
+  if (custom) out.push(custom);
+  const authHeader = getHeader(req, "authorization");
+  if (authHeader.startsWith("Bearer ")) {
+    const bearer = authHeader.slice(7).trim();
+    if (bearer && !out.includes(bearer)) out.push(bearer);
+  }
+  return out;
+}
+async function verifyBearerTokenWithReason(req) {
   try {
     const cfg = getFirebaseConfig();
-    if (!cfg.projectId) return null;
-    const authHeader = getHeader(req, "authorization");
-    if (!authHeader.startsWith("Bearer ")) return null;
-    const token = authHeader.slice(7).trim();
-    if (!token) return null;
-    return await verifyFirebaseIdToken(token, cfg.projectId);
+    if (!cfg.projectId) return { decoded: null, token: "", reason: "missing_project_id" };
+    const candidates = getBearerCandidates(req);
+    if (candidates.length === 0) return { decoded: null, token: "", reason: "missing_token" };
+    let lastReason = "invalid_token";
+    for (const token of candidates) {
+      const res = await verifyFirebaseIdTokenWithReason(token, cfg.projectId);
+      if (res.decoded) return { decoded: res.decoded, token, reason: "ok" };
+      lastReason = res.reason;
+    }
+    return { decoded: null, token: "", reason: lastReason };
   } catch (err) {
     console.error("[firebaseAuth] Token verification failed:", err);
-    return null;
+    return { decoded: null, token: "", reason: "verify_exception" };
   }
+}
+async function verifyBearerToken(req) {
+  return (await verifyBearerTokenWithReason(req)).decoded;
 }
 function isDecodedAdmin(decoded) {
   return Boolean(
     decoded && decoded.email_verified === true && typeof decoded.email === "string" && decoded.email.toLowerCase() === ADMIN_EMAIL
   );
+}
+async function fetchUserScopedFirestoreDoc(collectionPath, bearerToken) {
+  const cfg = getFirebaseConfig();
+  if (!cfg.projectId || !cfg.firestoreDatabaseId || !bearerToken) return null;
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    cfg.projectId
+  )}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents/${collectionPath}`;
+  const res = await fetch(url, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${bearerToken}` },
+    signal: AbortSignal.timeout(8e3)
+  });
+  if (!res.ok) return null;
+  const json = await res.json();
+  return json.fields || null;
+}
+function parseFirestoreBool(field) {
+  if (!field || typeof field !== "object") return false;
+  return field.booleanValue === true;
+}
+function parseFirestoreStringArray(field) {
+  if (!field || typeof field !== "object") return [];
+  const arr = field.arrayValue?.values;
+  if (!Array.isArray(arr)) return [];
+  return arr.map((item) => typeof item?.stringValue === "string" ? item.stringValue : "").filter(Boolean);
+}
+async function isAuthorizedPaymentAdminOrStaff(decoded, bearerToken) {
+  if (!decoded || decoded.email_verified !== true) return false;
+  if (isDecodedAdmin(decoded)) return true;
+  if (!bearerToken) return false;
+  try {
+    const adminDoc = await fetchUserScopedFirestoreDoc(
+      `admins/${encodeURIComponent(decoded.uid)}`,
+      bearerToken
+    );
+    if (adminDoc) return true;
+  } catch {
+  }
+  const emailLower = typeof decoded.email === "string" ? decoded.email.trim().toLowerCase() : "";
+  if (!emailLower) return false;
+  try {
+    const staffDoc = await fetchUserScopedFirestoreDoc(
+      `admin_staff/${encodeURIComponent(emailLower)}`,
+      bearerToken
+    );
+    if (!staffDoc) return false;
+    const active = parseFirestoreBool(staffDoc.active);
+    const role = parseFirestoreString(staffDoc.role);
+    const allowedPages = parseFirestoreStringArray(staffDoc.allowedPages);
+    return active && role === "manager" && allowedPages.includes("payment_gateway");
+  } catch {
+    return false;
+  }
 }
 function parseFirestoreNumber(field) {
   if (!field || typeof field !== "object") return null;
@@ -1919,12 +2033,22 @@ async function handleVerifyPaymentQuote(req, res) {
 async function handleAdminSendPaymentEmail(req, res) {
   if (!enforceMethod(req, res, ["POST"])) return;
   try {
-    const decoded = await verifyBearerToken(req);
-    if (!isDecodedAdmin(decoded)) {
+    const { decoded, token: bearerToken, reason: authReason } = await verifyBearerTokenWithReason(req);
+    if (!decoded) {
+      sendJson(res, 401, {
+        sent: false,
+        configured: true,
+        message: `Your sign-in session could not be verified (${authReason}). Please sign out, sign in again, and retry.`
+      });
+      return;
+    }
+    const allowed = await isAuthorizedPaymentAdminOrStaff(decoded, bearerToken);
+    if (!allowed) {
+      const who = decoded.email || decoded.uid;
       sendJson(res, 403, {
         sent: false,
         configured: true,
-        message: "Only the Ayurveez Connect administrator can verify or reject payments."
+        message: `Account ${who} does not have administrator or Payment Gateway manager access (primary admin: ${ADMIN_EMAIL}).`
       });
       return;
     }
@@ -2064,9 +2188,11 @@ var ACHARYA_DISPLAY_MAP = {
 async function handleGeminiMedical(req, res) {
   if (!enforceMethod(req, res, ["POST"])) return;
   try {
-    const decoded = await verifyBearerToken(req);
+    const { decoded, reason } = await verifyBearerTokenWithReason(req);
     if (!decoded) {
-      sendJson(res, 401, { error: "Please sign in to run live clinical analysis." });
+      sendJson(res, 401, {
+        error: `Please sign in to run live clinical analysis (${reason}).`
+      });
       return;
     }
     const ai = await getGeminiClient();
@@ -2105,9 +2231,11 @@ async function handleGeminiMedical(req, res) {
 async function handleGeminiShlokaSearch(req, res) {
   if (!enforceMethod(req, res, ["POST"])) return;
   try {
-    const decoded = await verifyBearerToken(req);
+    const { decoded, reason } = await verifyBearerTokenWithReason(req);
     if (!decoded) {
-      sendJson(res, 401, { error: "Please sign in to search classical shlokas." });
+      sendJson(res, 401, {
+        error: `Please sign in to search classical shlokas (${reason}).`
+      });
       return;
     }
     const ai = await getGeminiClient();
@@ -2176,9 +2304,11 @@ Include 1 to 3 relevant chikitsaShlokas.`;
 async function handleGeminiDiagnosticInterview(req, res) {
   if (!enforceMethod(req, res, ["POST"])) return;
   try {
-    const decoded = await verifyBearerToken(req);
+    const { decoded, reason } = await verifyBearerTokenWithReason(req);
     if (!decoded) {
-      sendJson(res, 401, { error: "Please sign in to run live AI diagnostic questioning." });
+      sendJson(res, 401, {
+        error: `Please sign in to run live AI diagnostic questioning (${reason}).`
+      });
       return;
     }
     const ai = await getGeminiClient();
@@ -2246,26 +2376,27 @@ ${pathyInstruction}
 ${languageInstruction}
 
 STRICT REQUIREMENTS:
-1. Act as an experienced doctor trying to pin down the EXACT disease AND its EXACT TYPE/SUBTYPE (for example: if fever -> which Jwara subtype such as Vatika, Paittika, Kaphaja, Sannipatika, Vishama Jwara [Santata/Satata/Anyedyushka/Tritiyaka/Chaturthaka], Sama/Nirama AND which modern fever subtype such as Viral URI, Dengue, Malaria, Enteric/Typhoid, UTI/Bacterial, TB, Inflammatory \u2014 and explain WHY based on the collected answers). Apply the same subtype rigor to ANY complaint.
+1. Act as an experienced doctor trying to CONFIRM the suspected disease (${diseaseHint || "to be determined from symptoms"}), pin down its EXACT TYPE/SUBTYPE (for example: if fever -> which Jwara subtype such as Vatika, Paittika, Kaphaja, Sannipatika, Vishama Jwara [Santata/Satata/Anyedyushka/Tritiyaka/Chaturthaka], Sama/Nirama AND which modern fever subtype such as Viral URI, Dengue, Malaria, Enteric/Typhoid, UTI/Bacterial, TB, Inflammatory), AND clearly determine whether it is **ACUTE, SUBACUTE, or CHRONIC** (Nava vs Jeerna Vyadhi) \u2014 and explain WHY based on the collected answers. Apply the same rigor to ANY complaint.
 2. ${countInstruction}
 3. CRITICAL: NEVER repeat, reword, or overlap any question already in "ANSWERS ALREADY COLLECTED".
 4. CRITICAL: Each question MUST include 4 to 6 UNIQUE, CONCRETE, QUESTION-SPECIFIC answer "options" tailored strictly to THAT exact question. NEVER reuse generic options like Yes/No/Mild/Severe across questions.
-5. Update "workingHypothesis", "confidencePercent" (0-100), and "primaryDiagnosisCandidate" reflecting all answers so far.
-6. Set "readyForDiagnosis": true AND return "nextQuestions": [] when confidencePercent >= 82 or round >= 6 (or when the exact disease and subtype are clinically confirmed) so the questionnaire stops immediately.
+5. Update "workingHypothesis", "confidencePercent" (0-100), and "primaryDiagnosisCandidate" (including "acuity": "Acute" | "Subacute" | "Chronic" | "Undetermined") reflecting all answers so far.
+6. Set "readyForDiagnosis": true AND return "nextQuestions": [] when confidencePercent >= 82 or round >= 6 (or when the exact disease, subtype, and acute/chronic stage are clinically confirmed) so the questionnaire stops immediately.
 
 Return ONLY raw valid JSON matching this exact shape:
 {
   "round": ${round},
   "pathyMode": "${pathyMode}",
-  "workingHypothesis": "Concise current clinical impression including leading subtype(s)",
+  "workingHypothesis": "Concise current clinical impression including leading subtype(s) and acute/chronic stage",
   "confidencePercent": 55,
   "readyForDiagnosis": false,
   "primaryDiagnosisCandidate": {
     "name": "Leading disease name",
     "typeOrSubtype": "Exact leading type / subtype (e.g. Vishama Jwara / Tritiyaka or Vivax Malaria suspect)",
-    "ayurvedicType": "Classical Ayurvedic vyadhi & specific dosha/subtype",
-    "modernType": "Modern medical diagnosis & specific subtype/etiology",
-    "reasoning": "2-3 crisp sentences explaining WHY the current symptoms and answers point to this exact type and what still differentiates it from close mimics."
+    "acuity": "Acute",
+    "ayurvedicType": "Classical Ayurvedic vyadhi, Nava/Jeerna stage & specific dosha/subtype",
+    "modernType": "Modern medical diagnosis, acute/chronic course & specific subtype/etiology",
+    "reasoning": "2-3 crisp sentences explaining WHY the current symptoms and answers point to this exact disease, subtype, and acute/chronic course and what still differentiates it from close mimics."
   },
   "nextQuestions": [
     {
@@ -2313,9 +2444,11 @@ Return ONLY raw valid JSON matching this exact shape:
 async function handleGeminiAnalyzeImage(req, res) {
   if (!enforceMethod(req, res, ["POST"])) return;
   try {
-    const decoded = await verifyBearerToken(req);
+    const { decoded, reason } = await verifyBearerTokenWithReason(req);
     if (!decoded) {
-      sendJson(res, 401, { error: "Please sign in to analyze clinical images." });
+      sendJson(res, 401, {
+        error: `Please sign in to analyze clinical images (${reason}).`
+      });
       return;
     }
     const ai = await getGeminiClient();
@@ -2436,6 +2569,86 @@ Provide 2 to 4 items in "differentials" (ordered highest to lowest likelihood), 
     sendJson(res, 502, { error: message });
   }
 }
+async function handleGeminiSuggestDiagnosis(req, res) {
+  if (!enforceMethod(req, res, ["POST"])) return;
+  try {
+    const { decoded, reason } = await verifyBearerTokenWithReason(req);
+    if (!decoded) {
+      sendJson(res, 401, {
+        error: `Please sign in to get AI suspected diagnosis (${reason}).`
+      });
+      return;
+    }
+    const ai = await getGeminiClient();
+    if (!ai) {
+      sendJson(res, 503, { error: "GEMINI_API_KEY is not configured on the server." });
+      return;
+    }
+    const body = await parseJsonBody(req);
+    const symptoms = typeof body.symptoms === "string" ? body.symptoms.trim().slice(0, 3e3) : "";
+    if (!symptoms) {
+      sendJson(res, 400, { error: "Chief complaints / symptoms are required." });
+      return;
+    }
+    const duration = typeof body.duration === "string" ? body.duration.trim().slice(0, 120) : "";
+    const notes = typeof body.notes === "string" ? body.notes.trim().slice(0, 1500) : "";
+    const patientAge = typeof body.patientAge === "number" || typeof body.patientAge === "string" ? String(body.patientAge).trim().slice(0, 30) : "Adult";
+    const patientGender = typeof body.patientGender === "string" && body.patientGender.trim() ? body.patientGender.trim().slice(0, 30) : "Unspecified";
+    const prakriti = typeof body.prakriti === "string" ? body.prakriti.trim().slice(0, 120) : "";
+    const agni = typeof body.agni === "string" ? body.agni.trim().slice(0, 100) : "";
+    const kostha = typeof body.kostha === "string" ? body.kostha.trim().slice(0, 100) : "";
+    const prompt = `You are a senior dual-trained physician (BAMS Ayurvedic Acharya & MBBS/MD Internal Medicine) reviewing a newly opened patient consultation before the doctor starts questioning.
+Based ONLY on the patient's chief complaint and provided history, suggest the SINGLE most likely suspected disease name (Ayurvedic Vyadhi name with concise Modern correlate in parentheses) so it can pre-fill the doctor's "Suspected Diagnosis" box. The doctor can edit or replace it manually if they disagree, and can then run the follow-up AI questionnaire to confirm the exact disease, type/subtype, and acute vs chronic stage.
+
+PATIENT DETAILS:
+- Age: ${patientAge} | Gender: ${patientGender}
+- Duration: ${duration || "Not specified"}
+- Prakriti / Agni / Kostha: ${prakriti || "Not assessed"}${agni ? ` | ${agni}` : ""}${kostha ? ` | ${kostha}` : ""}
+- Chief Complaints / Symptoms: ${symptoms}
+- Past History / Notes: ${notes || "None"}
+
+Return ONLY raw valid JSON matching this exact shape:
+{
+  "diseaseName": "Concise combined name, e.g. Amlapitta (GERD / Acid Peptic Disease)",
+  "ayurvedicName": "Classical Ayurvedic vyadhi name",
+  "modernName": "Modern medical diagnosis name",
+  "acuity": "Acute | Subacute | Chronic | Undetermined",
+  "confidencePercent": 62,
+  "reasoning": "1-2 crisp sentences explaining why this is the leading suspected diagnosis from the complaint and duration."
+}`;
+    const interaction = await ai.interactions.create({
+      model: GEMINI_MODEL,
+      input: prompt,
+      store: false,
+      response_format: {
+        type: "text",
+        mime_type: "application/json"
+      }
+    });
+    const rawText = stripJsonCodeFences(interaction.output_text || "");
+    if (!rawText) {
+      sendJson(res, 502, { error: "Empty response received from Gemini." });
+      return;
+    }
+    const parsed = JSON.parse(rawText);
+    if (!parsed || typeof parsed.diseaseName !== "string" || !parsed.diseaseName.trim()) {
+      sendJson(res, 502, { error: "AI did not return a suspected disease name." });
+      return;
+    }
+    sendJson(res, 200, {
+      diseaseName: parsed.diseaseName.trim().slice(0, 160),
+      ayurvedicName: typeof parsed.ayurvedicName === "string" ? parsed.ayurvedicName.trim().slice(0, 120) : "",
+      modernName: typeof parsed.modernName === "string" ? parsed.modernName.trim().slice(0, 120) : "",
+      acuity: parsed.acuity === "Acute" || parsed.acuity === "Subacute" || parsed.acuity === "Chronic" ? parsed.acuity : "Undetermined",
+      confidencePercent: typeof parsed.confidencePercent === "number" ? Math.max(0, Math.min(100, Math.round(parsed.confidencePercent))) : 55,
+      reasoning: typeof parsed.reasoning === "string" ? parsed.reasoning.trim().slice(0, 400) : ""
+    });
+  } catch (err) {
+    console.error("[geminiRoutes] handleGeminiSuggestDiagnosis failed:", err);
+    const message = err instanceof Error ? err.message : "Unable to suggest suspected diagnosis.";
+    sendJson(res, 502, { error: message });
+  }
+}
 
 // server/vercel/router.ts
 function resolveApiPath(req) {
@@ -2541,6 +2754,10 @@ async function handler(req, res) {
     }
     if (pathname === "/api/gemini/analyze-image") {
       await handleGeminiAnalyzeImage(req, res);
+      return;
+    }
+    if (pathname === "/api/gemini/suggest-diagnosis") {
+      await handleGeminiSuggestDiagnosis(req, res);
       return;
     }
     sendJson(res, 404, { error: `API route not found: ${pathname}` });

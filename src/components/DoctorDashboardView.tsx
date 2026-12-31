@@ -45,6 +45,7 @@ import {
   listLocalDemoAppointments,
   rescheduleAppointmentByDoctor,
   updateAppointmentByDoctor,
+  updateDoctorScheduleAndClinics,
   updateLocalDemoAppointment,
   updatePrescriptionFollowUp,
 } from '../lib/firestoreService';
@@ -60,12 +61,15 @@ import {
   formatConsultationModeLabel,
   formatDisplayDate,
   formatInr,
+  getAllConfiguredDoctorSlots,
   getCurrentMonthKey,
+  getDoctorBlockedSlotsForDate,
   getDoctorFacingStatusLabel,
   getScheduleForMode,
   getTeamMemberDueStatus,
   getTodayIso,
   isAppointmentConfirmed,
+  isDoctorDateUnavailable,
   isSafeHttpsUrl,
   loadTeamPayrollMetaMap,
   mergeTeamMemberWithPayrollMeta,
@@ -111,7 +115,7 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
   navigate,
   onOpenConsultation,
 }) => {
-  const { user, profile, doctorProfile } = useAuth();
+  const { user, profile, doctorProfile, refreshProfile } = useAuth();
   const canUseDemoPatient = user?.email?.toLowerCase() === 'rk867000@gmail.com';
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [creatingDemo, setCreatingDemo] = useState(false);
@@ -247,6 +251,130 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
       active = false;
     };
   }, [doctorProfile, rescheduleApt, rescheduleDate, rescheduledResult]);
+
+  // Doctor Leave / Unavailable Dates & Slots (inside My Clinic & Link)
+  const [blockDateInput, setBlockDateInput] = useState<string>(() => getTodayIso());
+  const [unavailableDatesDraft, setUnavailableDatesDraft] = useState<string[]>([]);
+  const [unavailableSlotsDraft, setUnavailableSlotsDraft] = useState<Record<string, string[]>>({});
+  const [availabilityDirty, setAvailabilityDirty] = useState(false);
+  const [savingAvailability, setSavingAvailability] = useState(false);
+  const [availabilityMsg, setAvailabilityMsg] = useState<string | null>(null);
+  const [availabilityErr, setAvailabilityErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!doctorProfile || availabilityDirty) return;
+    setUnavailableDatesDraft(
+      Array.isArray(doctorProfile.unavailableDates) ? doctorProfile.unavailableDates : []
+    );
+    const rawMap = doctorProfile.unavailableSlotsByDate;
+    const cleanMap: Record<string, string[]> = {};
+    if (rawMap && typeof rawMap === 'object') {
+      Object.entries(rawMap).forEach(([k, v]) => {
+        if (Array.isArray(v) && v.length > 0) cleanMap[k] = [...v];
+      });
+    }
+    setUnavailableSlotsDraft(cleanMap);
+  }, [doctorProfile, availabilityDirty]);
+
+  const allDoctorSlots = useMemo(
+    () => (doctorProfile ? getAllConfiguredDoctorSlots(doctorProfile) : []),
+    [doctorProfile]
+  );
+
+  const isBlockDateFullDay = unavailableDatesDraft.includes(blockDateInput);
+  const blockedSlotsForSelectedDate = unavailableSlotsDraft[blockDateInput] || [];
+
+  const toggleBlockFullDay = (dateIso: string) => {
+    if (!dateIso) return;
+    setAvailabilityDirty(true);
+    setAvailabilityMsg(null);
+    setAvailabilityErr(null);
+    setUnavailableDatesDraft((prev) =>
+      prev.includes(dateIso) ? prev.filter((d) => d !== dateIso) : [...prev, dateIso].sort()
+    );
+  };
+
+  const toggleBlockSlotForDate = (dateIso: string, slot: string) => {
+    if (!dateIso || !slot) return;
+    setAvailabilityDirty(true);
+    setAvailabilityMsg(null);
+    setAvailabilityErr(null);
+    setUnavailableSlotsDraft((prev) => {
+      const current = prev[dateIso] || [];
+      const next = current.includes(slot)
+        ? current.filter((s) => s !== slot)
+        : [...current, slot];
+      const copy = { ...prev };
+      if (next.length === 0) {
+        delete copy[dateIso];
+      } else {
+        copy[dateIso] = next;
+      }
+      return copy;
+    });
+  };
+
+  const setAllSlotsBlockedForDate = (dateIso: string, blockAll: boolean) => {
+    if (!dateIso) return;
+    setAvailabilityDirty(true);
+    setAvailabilityMsg(null);
+    setAvailabilityErr(null);
+    setUnavailableSlotsDraft((prev) => {
+      const copy = { ...prev };
+      if (!blockAll) {
+        delete copy[dateIso];
+      } else {
+        copy[dateIso] = [...allDoctorSlots];
+      }
+      return copy;
+    });
+  };
+
+  const removeBlockedDateEntry = (dateIso: string) => {
+    setAvailabilityDirty(true);
+    setAvailabilityMsg(null);
+    setAvailabilityErr(null);
+    setUnavailableDatesDraft((prev) => prev.filter((d) => d !== dateIso));
+    setUnavailableSlotsDraft((prev) => {
+      const copy = { ...prev };
+      delete copy[dateIso];
+      return copy;
+    });
+  };
+
+  const handleSaveAvailability = async () => {
+    if (!doctorProfile) return;
+    setSavingAvailability(true);
+    setAvailabilityErr(null);
+    setAvailabilityMsg(null);
+    try {
+      const futureFullDates = unavailableDatesDraft.filter((d) => d >= getTodayIso()).sort();
+      const futureSlotMap: Record<string, string[]> = {};
+      Object.entries(unavailableSlotsDraft).forEach(([d, slots]) => {
+        if (d >= getTodayIso() && !futureFullDates.includes(d) && slots.length > 0) {
+          futureSlotMap[d] = [...slots];
+        }
+      });
+      await updateDoctorScheduleAndClinics(doctorProfile.doctorId, {
+        unavailableDates: futureFullDates,
+        unavailableSlotsByDate: futureSlotMap,
+      });
+      setUnavailableDatesDraft(futureFullDates);
+      setUnavailableSlotsDraft(futureSlotMap);
+      setAvailabilityDirty(false);
+      await refreshProfile();
+      setAvailabilityMsg(
+        'Saved! Patients will now see these dates and time slots as unavailable when booking or rescheduling.'
+      );
+      setTimeout(() => setAvailabilityMsg(null), 4500);
+    } catch (err) {
+      setAvailabilityErr(
+        err instanceof Error ? err.message : 'Could not save unavailable dates/slots.'
+      );
+    } finally {
+      setSavingAvailability(false);
+    }
+  };
 
   const treatedPatients = useMemo<TreatedPatientRow[]>(() => {
     const aptById = new Map<string, Appointment>();
@@ -717,7 +845,7 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
                 ? 'Patients & Prescription'
                 : tab === 'clinics'
                   ? 'My Clinics'
-                  : 'My booking link'}
+                  : 'My Clinic & Link'}
         </h1>
       </div>
 
@@ -992,6 +1120,215 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
               </button>
             </div>
           </section>
+
+          {tab === 'link' && (() => {
+            const todayIsoLocal = getTodayIso();
+            const upcomingFullDates = unavailableDatesDraft
+              .filter((d) => d >= todayIsoLocal)
+              .sort();
+            const upcomingPartialDates = Object.entries(unavailableSlotsDraft)
+              .filter(([d, slots]) => d >= todayIsoLocal && !upcomingFullDates.includes(d) && slots.length > 0)
+              .sort(([a], [b]) => a.localeCompare(b));
+            const hasBlockedEntries = upcomingFullDates.length > 0 || upcomingPartialDates.length > 0;
+
+            return (
+              <section className="p-5 sm:p-6 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] space-y-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-[#9E7420] inline-flex items-center gap-1.5">
+                      <CalendarDays className="w-3.5 h-3.5" />
+                      <span>Unavailable Dates &amp; Slots</span>
+                    </div>
+                    <h2 className="font-display text-2xl font-semibold text-[#0D3B2E]">
+                      Mark Leave or Block Time Slots
+                    </h2>
+                    <p className="text-xs sm:text-sm text-[#4A645B] max-w-2xl">
+                      Choose any upcoming date to mark yourself unavailable for the full day or block specific slots. Blocked dates and slots are hidden from patient bookings and reschedule pickers immediately after saving.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingAvailability || !availabilityDirty}
+                    onClick={() => void handleSaveAvailability()}
+                    className="px-5 py-2.5 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs sm:text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+                  >
+                    {savingAvailability ? 'Saving...' : availabilityDirty ? 'Save Availability' : 'Saved'}
+                  </button>
+                </div>
+
+                {availabilityMsg && (
+                  <div className="p-3 rounded-xl bg-[#E3EFEA] border border-[#1B6650]/30 text-xs sm:text-sm text-[#0D3B2E] font-medium">
+                    {availabilityMsg}
+                  </div>
+                )}
+                {availabilityErr && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs sm:text-sm text-rose-800">
+                    {availabilityErr}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-[240px_1fr] gap-4 items-start">
+                  <div className="space-y-3 p-4 rounded-xl bg-white border border-[#E4D9BE]">
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-[#355248] block">
+                        Select Date
+                      </label>
+                      <input
+                        type="date"
+                        min={todayIsoLocal}
+                        value={blockDateInput}
+                        onChange={(e) => {
+                          if (e.target.value) setBlockDateInput(e.target.value);
+                        }}
+                        className="w-full px-3 py-2.5 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] text-sm text-[#102A22]"
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleBlockFullDay(blockDateInput)}
+                      className={`w-full py-2.5 px-3 rounded-xl text-xs font-semibold border cursor-pointer transition-colors ${
+                        isBlockDateFullDay
+                          ? 'bg-rose-700 text-white border-rose-700 hover:bg-rose-800'
+                          : 'bg-white text-rose-800 border-rose-300 hover:bg-rose-50'
+                      }`}
+                    >
+                      {isBlockDateFullDay
+                        ? 'Full Day Blocked (Click to Unblock)'
+                        : 'Block Entire Day (Leave)'}
+                    </button>
+
+                    <p className="text-[11px] text-[#5A736A] leading-snug">
+                      {formatDisplayDate(blockDateInput)}:{' '}
+                      {isBlockDateFullDay
+                        ? 'Unavailable all day.'
+                        : blockedSlotsForSelectedDate.length > 0
+                          ? `${blockedSlotsForSelectedDate.length} slot(s) blocked.`
+                          : 'All regular slots open.'}
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-white border border-[#E4D9BE] space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-xs font-bold uppercase tracking-wider text-[#355248]">
+                          Slots for {formatDisplayDate(blockDateInput)}
+                        </span>
+                        <p className="text-[11px] text-[#5A736A]">
+                          Tap a slot to toggle it between open and unavailable.
+                        </p>
+                      </div>
+                      {!isBlockDateFullDay && allDoctorSlots.length > 0 && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setAllSlotsBlockedForDate(blockDateInput, true)}
+                            className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-800 text-[11px] font-semibold cursor-pointer hover:bg-rose-100"
+                          >
+                            Block all
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAllSlotsBlockedForDate(blockDateInput, false)}
+                            className="px-2.5 py-1.5 rounded-lg border border-[#E4D9BE] bg-[#FAF6EE] text-[#0D3B2E] text-[11px] font-semibold cursor-pointer hover:bg-[#E3EFEA]"
+                          >
+                            Clear date
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {isBlockDateFullDay ? (
+                      <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900">
+                        You marked <strong>{formatDisplayDate(blockDateInput)}</strong> as a full-day leave. Patients will not be able to book any slot on this date.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                        {allDoctorSlots.map((slot) => {
+                          const blocked = blockedSlotsForSelectedDate.includes(slot);
+                          return (
+                            <button
+                              key={slot}
+                              type="button"
+                              onClick={() => toggleBlockSlotForDate(blockDateInput, slot)}
+                              className={`px-2.5 py-2 rounded-xl border text-xs font-semibold tabular-nums transition-colors cursor-pointer ${
+                                blocked
+                                  ? 'bg-rose-700 text-white border-rose-700 line-through'
+                                  : 'bg-[#FAF6EE] text-[#0D3B2E] border-[#E4D9BE] hover:border-[#0D3B2E] hover:bg-[#E3EFEA]'
+                              }`}
+                            >
+                              {slot}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {hasBlockedEntries && (
+                  <div className="space-y-2.5 pt-3 border-t border-[#E4D9BE]">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-[#355248]">
+                      Upcoming Blocked Dates &amp; Slots
+                    </div>
+                    <div className="space-y-2">
+                      {upcomingFullDates.map((d) => (
+                        <div
+                          key={`full-${d}`}
+                          className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-rose-50/70 border border-rose-200 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <strong className="text-rose-900">{formatDisplayDate(d)}</strong>
+                            <span className="ml-2 text-rose-700 font-medium">Full day unavailable (leave)</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => removeBlockedDateEntry(d)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-rose-200 text-rose-800 hover:bg-rose-100 cursor-pointer font-semibold"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            <span>Remove</span>
+                          </button>
+                        </div>
+                      ))}
+                      {upcomingPartialDates.map(([d, slots]) => (
+                        <div
+                          key={`part-${d}`}
+                          className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#FAF6EE] border border-[#E4D9BE] text-xs"
+                        >
+                          <div className="min-w-0">
+                            <strong className="text-[#0D3B2E]">{formatDisplayDate(d)}</strong>
+                            <span className="ml-2 text-[#5A736A]">
+                              Blocked slots: <strong className="text-[#7A3E1D]">{slots.join(', ')}</strong>
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => removeBlockedDateEntry(d)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#E4D9BE] text-[#355248] hover:bg-[#E3EFEA] cursor-pointer font-semibold"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            <span>Clear</span>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-[#E4D9BE] flex flex-wrap items-center justify-between gap-2 text-xs text-[#5A736A]">
+                  <span>Need to update your regular clinic timings or weekly schedule?</span>
+                  <button
+                    type="button"
+                    onClick={() => navigate({ view: 'profile' })}
+                    className="font-semibold text-[#0D3B2E] underline underline-offset-2 cursor-pointer hover:text-[#1B6650]"
+                  >
+                    Open Profile &amp; Clinics
+                  </button>
+                </div>
+              </section>
+            );
+          })()}
         </div>
       )}
 
@@ -2111,6 +2448,10 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
                       </label>
                       {loadingRescheduleSlots ? (
                         <div className="h-20 rounded-xl bg-[#F2EBD9] animate-pulse" />
+                      ) : isDoctorDateUnavailable(doctorProfile, rescheduleDate) ? (
+                        <p className="text-xs text-rose-800 bg-rose-50 border border-rose-200 rounded-xl p-3">
+                          You marked this date as unavailable (leave) in My Clinic &amp; Link. Pick another date.
+                        </p>
                       ) : modeSlots.length === 0 ? (
                         <p className="text-xs text-[#789087]">
                           No slots configured for this consultation mode. Update slots in your Doctor Profile first.
@@ -2119,11 +2460,15 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                           {modeSlots.map((slot) => {
                             const isBooked = rescheduleBookedSlots.has(slot);
+                            const isBlockedByDoc = getDoctorBlockedSlotsForDate(
+                              doctorProfile,
+                              rescheduleDate
+                            ).includes(slot);
                             const isCurrent =
                               rescheduleDate === rescheduleApt.date && slot === rescheduleApt.slot;
                             const start = parseAppointmentStartDate(rescheduleDate, slot);
                             const tooSoon = !start || start.getTime() - nowMs < oneDayMs;
-                            const disabled = isBooked || isCurrent || tooSoon;
+                            const disabled = isBooked || isBlockedByDoc || isCurrent || tooSoon;
                             const isSelected = rescheduleSlot === slot;
                             return (
                               <button
@@ -2134,6 +2479,7 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
                                   setRescheduleSlot(slot);
                                   setRescheduleError(null);
                                 }}
+                                title={isBlockedByDoc ? 'Blocked in My Clinic & Link' : undefined}
                                 className={`px-2.5 py-2 rounded-xl border text-xs font-semibold tabular-nums transition-colors ${
                                   isSelected
                                     ? 'bg-[#0D3B2E] text-[#FAF6EE] border-[#0D3B2E] cursor-pointer'

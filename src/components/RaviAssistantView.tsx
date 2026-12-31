@@ -34,6 +34,7 @@ import {
   ImagePlus,
   Trash2,
   ScanEye,
+  Loader2,
 } from 'lucide-react';
 import {
   AYURVEEZ_MEDICATIONS_STORE_URL,
@@ -55,6 +56,7 @@ import {
   searchShlokasWithAI,
   runAdaptiveDiagnosticInterview,
   analyzeClinicalImage,
+  suggestSuspectedDiagnosis,
   type AIShlokaSearchResult,
   type ClinicalImageAnalysisResult,
   type DiagnosticCandidate,
@@ -64,6 +66,7 @@ import {
   type InvestigationReferenceGuide,
   type MedicalAnalysisResult,
   type PathyMode,
+  type SuspectedDiagnosisSuggestion,
 } from '../services/geminiMedical';
 import { CLINICAL_DISEASE_PRESETS } from '../data/clinicalDiseasePresets';
 import { PrakritiAssessmentModal, type PrakritiAssessmentResult } from './PrakritiAssessmentModal';
@@ -505,6 +508,11 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
     return initialSuggested.trim();
   });
   const [showDiagnosisReasoning, setShowDiagnosisReasoning] = useState<boolean>(false);
+  const [isAutoDiagnosing, setIsAutoDiagnosing] = useState<boolean>(false);
+  const [autoDiagnosisInfo, setAutoDiagnosisInfo] =
+    useState<SuspectedDiagnosisSuggestion | null>(null);
+  const [autoDiagnoseError, setAutoDiagnoseError] = useState<string | null>(null);
+  const doctorEditedDiseaseRef = useRef<boolean>(false);
 
   // Inline click-to-edit state (no extra Edit button)
   const [editingShamana, setEditingShamana] = useState<{
@@ -714,14 +722,59 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
       }
     }
 
-    // Show AI-suggested disease in Disease / Vyadhi Name field right away on checkup open
-    if (isCheckupMode && !diseaseInput.trim() && medicsResult.ayurvedicAnalysis.vyadhiVinischaya) {
-      const suggested = medicsResult.ayurvedicAnalysis.vyadhiVinischaya.trim();
-      setDiseaseInput(suggested);
-      setAiBaselineDisease(suggested);
+    // Trigger live AI suspected diagnosis automatically when opening a patient consultation
+    // so the Suspected Diagnosis field is pre-filled from the patient's chief complaint & history.
+    if (isCheckupMode && !initialSnapshot && (initialPatient?.symptoms || '').trim()) {
+      void runAutoSuggestDiagnosis(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const runAutoSuggestDiagnosis = async (force = false) => {
+    const rawSymptoms = (symptomsInput || initialPatient?.symptoms || '').trim();
+    if (!rawSymptoms) return;
+    if (!force && doctorEditedDiseaseRef.current) return;
+    if (force) {
+      doctorEditedDiseaseRef.current = false;
+    }
+    setIsAutoDiagnosing(true);
+    setAutoDiagnoseError(null);
+    try {
+      const suggestion = await suggestSuspectedDiagnosis({
+        symptoms: rawSymptoms,
+        duration: (durationInput || initialPatient?.duration || '').trim() || undefined,
+        notes: (notesInput || initialPatient?.notes || '').trim() || undefined,
+        patientAge: patientAge || initialPatient?.age || undefined,
+        patientGender: patientGender || initialPatient?.gender || undefined,
+        prakriti: patientPrakriti || undefined,
+        agni: patientAgni || undefined,
+        kostha: patientKostha || undefined,
+      });
+      setAutoDiagnosisInfo(suggestion);
+      if (force || !doctorEditedDiseaseRef.current) {
+        setDiseaseInput(suggestion.diseaseName);
+        setAiBaselineDisease(suggestion.diseaseName);
+        setAiShlokaQuery(suggestion.diseaseName);
+        const matchedId = findMatchingPresetId(suggestion.diseaseName);
+        setSelectedPresetId(matchedId);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to auto-diagnose right now.';
+      setAutoDiagnoseError(msg);
+      // Fallback only if field is completely empty and offline baseline exists
+      if (
+        !doctorEditedDiseaseRef.current &&
+        !diseaseInput.trim() &&
+        medicsResult?.ayurvedicAnalysis?.vyadhiVinischaya
+      ) {
+        const fallbackName = medicsResult.ayurvedicAnalysis.vyadhiVinischaya.trim();
+        setDiseaseInput(fallbackName);
+        setAiBaselineDisease(fallbackName);
+      }
+    } finally {
+      setIsAutoDiagnosing(false);
+    }
+  };
 
   const findMatchingPresetId = (rawText: string): string => {
     const cleaned = rawText.trim().toLowerCase();
@@ -753,6 +806,7 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
   };
 
   const handleManualDiseaseChange = (value: string) => {
+    doctorEditedDiseaseRef.current = true;
     setDiseaseInput(value);
     const matchedId = findMatchingPresetId(value);
     setSelectedPresetId(matchedId);
@@ -822,6 +876,7 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
   };
 
   const handleSelectPreset = (presetId: string) => {
+    doctorEditedDiseaseRef.current = true;
     setSelectedPresetId(presetId);
     if (!presetId) return;
     const p = CLINICAL_DISEASE_PRESETS.find((d) => d.id === presetId);
@@ -2609,24 +2664,83 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
           {/* Disease Name & Symptoms */}
           <div className="space-y-3 text-xs">
             <div className="min-w-0 space-y-2">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-[11px] font-semibold text-[#355248] uppercase tracking-wider">
                   Disease / Vyadhi Name or Suspected Diagnosis
                 </label>
-                {aiBaselineDisease && !isDiseaseEditedByDoctor && (
+                {isAutoDiagnosing ? (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#1B6650]">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    <span>AI diagnosing from complaint...</span>
+                  </span>
+                ) : aiBaselineDisease && !isDiseaseEditedByDoctor ? (
                   <span className="text-[10px] font-semibold text-[#1B6650]">
                     AI suggested — edit to diagnose manually
                   </span>
-                )}
+                ) : isDiseaseEditedByDoctor ? (
+                  <span className="text-[10px] font-semibold text-[#9E7420]">
+                    Doctor override — questionnaire will verify this disease
+                  </span>
+                ) : null}
               </div>
               <input
                 type="text"
                 list="ayurveez-disease-presets-list"
                 value={diseaseInput}
                 onChange={(e) => handleManualDiseaseChange(e.target.value)}
-                placeholder="e.g. Amavata / Rheumatoid Arthritis, Sandhivata, Amlapitta, Gridhrasi"
+                placeholder={
+                  isAutoDiagnosing
+                    ? 'AI is analyzing chief complaint...'
+                    : 'e.g. Amavata / Rheumatoid Arthritis, Sandhivata, Amlapitta, Gridhrasi'
+                }
                 className="w-full min-w-0 px-3 py-2.5 rounded-xl bg-white border border-[#E4D9BE] text-xs sm:text-sm text-[#102A22] font-semibold placeholder-[#4A645B]/60 focus:outline-none focus:ring-2 focus:ring-[#1B6650]/25 focus:border-[#1B6650]"
               />
+              {autoDiagnosisInfo && !isAutoDiagnosing && (
+                <div className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-[#E3EFEA]/70 border border-[#1B6650]/20 px-2.5 py-1.5 text-[11px] text-[#0D3B2E]">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                      <span>AI Initial Diagnosis:</span>
+                      <span>{autoDiagnosisInfo.diseaseName}</span>
+                      {autoDiagnosisInfo.acuity && autoDiagnosisInfo.acuity !== 'Undetermined' && (
+                        <span className="rounded bg-white/90 border border-[#1B6650]/25 px-1.5 py-0.5 text-[10px] font-bold text-[#1B6650]">
+                          {autoDiagnosisInfo.acuity}
+                        </span>
+                      )}
+                      <span className="text-[10px] text-[#4A645B]">
+                        ({autoDiagnosisInfo.confidencePercent}%)
+                      </span>
+                    </div>
+                    {autoDiagnosisInfo.reasoning && (
+                      <p className="text-[10.5px] text-[#355248] leading-snug">
+                        {autoDiagnosisInfo.reasoning}
+                      </p>
+                    )}
+                  </div>
+                  {(symptomsInput || initialPatient?.symptoms || '').trim() && (
+                    <button
+                      type="button"
+                      onClick={() => void runAutoSuggestDiagnosis(true)}
+                      className="shrink-0 text-[10.5px] font-bold text-[#1B6650] underline cursor-pointer"
+                    >
+                      Re-analyze
+                    </button>
+                  )}
+                </div>
+              )}
+              {autoDiagnoseError && !isAutoDiagnosing && (
+                <div className="flex items-center justify-between gap-2 rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-[10.5px] text-amber-900">
+                  <span>AI auto-diagnosis unavailable: {autoDiagnoseError}</span>
+                  {(symptomsInput || initialPatient?.symptoms || '').trim() && (
+                    <button
+                      type="button"
+                      onClick={() => void runAutoSuggestDiagnosis(true)}
+                      className="shrink-0 font-bold underline cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                  )}
+                </div>
+              )}
               <datalist id="ayurveez-disease-presets-list">
                 {CLINICAL_DISEASE_PRESETS.map((preset) => (
                   <option key={preset.id} value={preset.name}>
@@ -3469,9 +3583,16 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                   />
                 </div>
 
-                <p className="text-[11.5px] text-[#FAF6EE]/90 leading-relaxed">
-                  <strong className="text-[#D8B45F]">Leading Type / Subtype:</strong>{' '}
-                  {primaryCandidate?.typeOrSubtype || workingHypothesis}
+                <p className="text-[11.5px] text-[#FAF6EE]/90 leading-relaxed flex flex-wrap items-center gap-1.5">
+                  <span>
+                    <strong className="text-[#D8B45F]">Leading Type / Subtype:</strong>{' '}
+                    {primaryCandidate?.typeOrSubtype || workingHypothesis}
+                  </span>
+                  {primaryCandidate?.acuity && primaryCandidate.acuity !== 'Undetermined' && (
+                    <span className="rounded bg-[#D8B45F] text-[#09261E] px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wider">
+                      {primaryCandidate.acuity}
+                    </span>
+                  )}
                 </p>
 
                 {primaryCandidate?.reasoning && (

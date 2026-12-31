@@ -304,7 +304,7 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
                   <DrawerItem icon={<FileText className="w-4 h-4" />} label="Patients & Prescription" onClick={() => go({ view: 'doctor_prescriptions' })} />
                   <DrawerItem icon={<Package className="w-4 h-4" />} label="Inventory" onClick={() => go({ view: 'doctor_inventory' })} />
                   <DrawerItem icon={<UserPlus className="w-4 h-4" />} label="Team Manage" onClick={() => go({ view: 'doctor_team' })} />
-                  <DrawerItem icon={<Link2 className="w-4 h-4" />} label="My link" onClick={() => go({ view: 'doctor_link' })} />
+                  <DrawerItem icon={<Link2 className="w-4 h-4" />} label="My Clinic & Link" onClick={() => go({ view: 'doctor_link' })} />
                   <DrawerItem icon={<User className="w-4 h-4" />} label="Profile" onClick={() => go({ view: 'profile' })} />
                   <div className="pt-2 mt-2 border-t border-[#E4D9BE]">
                     <DrawerItem icon={<LogOut className="w-4 h-4" />} label="Sign out" onClick={handleSignOut} />
@@ -494,7 +494,7 @@ export const ShellHeader: React.FC<ShellHeaderProps> = ({
                   />
                   <DrawerItem
                     icon={<Link2 className="w-4 h-4" />}
-                    label="My Link"
+                    label="My Clinic & Link"
                     onClick={() => go({ view: 'doctor_link' })}
                   />
                   <DrawerItem

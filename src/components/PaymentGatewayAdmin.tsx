@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
+  CheckCircle2,
   Download,
   Edit3,
   Eye,
@@ -8,6 +9,7 @@ import {
   LayoutGrid,
   List,
   Loader2,
+  Mail,
   MessageCircle,
   Minus,
   Plus,
@@ -15,8 +17,12 @@ import {
   RefreshCw,
   Save,
   Trash2,
+  Video,
   X,
+  XCircle,
 } from 'lucide-react';
+import { adminResendPaymentEmail } from '../lib/firestoreService';
+import { buildWhatsAppVerifyUrl, type Appointment } from '../lib/types';
 import {
   clearVerifiedPgOrders,
   deletePgOrder,
@@ -29,6 +35,7 @@ import {
   savePgSettings,
   syncLinkedAppointmentPayment,
   updatePgOrderByAdmin,
+  type SyncLinkedAppointmentResult,
 } from '../lib/pgFirestoreService';
 import {
   buildBuiltInCheckoutUrl,
@@ -286,14 +293,19 @@ export const PaymentGatewayAdmin: React.FC<PaymentGatewayAdminProps> = ({
           settings={settings}
           readOnly={readOnly}
           onRequestDelete={(order) => setDeleteTarget(order)}
-          onVerify={async (order) => {
+          onVerify={async (order, meetingLink) => {
             const now = new Date().toISOString();
             await updatePgOrderByAdmin(order.id, {
               status: 'VERIFIED',
               bankCreditConfirmed: true,
               verifiedAt: now,
             });
-            const synced = await syncLinkedAppointmentPayment(order, 'verify');
+            const syncRes = await syncLinkedAppointmentPayment(
+              order,
+              'verify',
+              undefined,
+              meetingLink
+            );
             setOrders((prev) =>
               prev.map((o) =>
                 o.id === order.id
@@ -302,11 +314,22 @@ export const PaymentGatewayAdmin: React.FC<PaymentGatewayAdminProps> = ({
               )
             );
             onDataChange?.();
-            notify(
-              synced
-                ? 'Payment verified & consultation booking confirmed!'
-                : 'Payment verified successfully.'
-            );
+            if (syncRes.error) {
+              notify(
+                `Gateway payment verified, but could not update booking status: ${syncRes.error}`,
+                'err'
+              );
+            } else if (syncRes.synced) {
+              notify('Payment verified & consultation booking confirmed!');
+            } else if (order.productCategory === 'consultation' || order.bookingId) {
+              notify(
+                'Gateway payment verified, but no matching consultation booking was found to sync.',
+                'err'
+              );
+            } else {
+              notify('Payment verified successfully.');
+            }
+            return syncRes;
           }}
           onReject={async (order, reason) => {
             const now = new Date().toISOString();
@@ -315,18 +338,29 @@ export const PaymentGatewayAdmin: React.FC<PaymentGatewayAdminProps> = ({
               status: 'REJECTED',
               rejectionReason: r,
             });
-            const synced = await syncLinkedAppointmentPayment(order, 'reject', r);
+            const syncRes = await syncLinkedAppointmentPayment(order, 'reject', r);
             setOrders((prev) =>
               prev.map((o) =>
                 o.id === order.id ? { ...o, status: 'REJECTED', rejectionReason: r, updatedAt: now } : o
               )
             );
             onDataChange?.();
-            notify(
-              synced
-                ? 'Payment rejected & consultation booking updated.'
-                : 'Payment marked rejected.'
-            );
+            if (syncRes.error) {
+              notify(
+                `Gateway payment rejected, but could not update booking status: ${syncRes.error}`,
+                'err'
+              );
+            } else if (syncRes.synced) {
+              notify('Payment rejected & consultation booking updated.');
+            } else if (order.productCategory === 'consultation' || order.bookingId) {
+              notify(
+                'Gateway payment rejected, but no matching consultation booking was found to sync.',
+                'err'
+              );
+            } else {
+              notify('Payment marked rejected.');
+            }
+            return syncRes;
           }}
         />
       ) : tab === 'orders' ? (
@@ -632,14 +666,25 @@ const PendingSection: React.FC<{
   settings: PgSettings;
   readOnly?: boolean;
   onRequestDelete: (order: PgOrder) => void;
-  onVerify: (order: PgOrder) => Promise<void>;
-  onReject: (order: PgOrder, reason: string) => Promise<void>;
+  onVerify: (order: PgOrder, meetingLink?: string) => Promise<SyncLinkedAppointmentResult>;
+  onReject: (order: PgOrder, reason: string) => Promise<SyncLinkedAppointmentResult>;
 }> = ({ orders, settings, readOnly = false, onRequestDelete, onVerify, onReject }) => {
   const pending = orders.filter((o) => o.status === 'PAYMENT_VERIFICATION_PENDING');
   const [confirming, setConfirming] = useState<PgOrder | null>(null);
   const [bankChecked, setBankChecked] = useState(false);
+  const [meetingLink, setMeetingLink] = useState('');
   const [rejectReason, setRejectReason] = useState('');
   const [busy, setBusy] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [postAction, setPostAction] = useState<{
+    order: PgOrder;
+    decision: 'verified' | 'rejected';
+    meetingLink: string;
+    reason: string;
+    appointment?: Appointment;
+    emailResult?: { sent: boolean; configured: boolean; message: string };
+    syncError?: string;
+  } | null>(null);
 
   return (
     <div className="space-y-4">
@@ -714,7 +759,9 @@ const PendingSection: React.FC<{
                         onClick={() => {
                           setConfirming(o);
                           setBankChecked(false);
+                          setMeetingLink('');
                           setRejectReason('');
+                          setPostAction(null);
                         }}
                         className="h-8 px-3.5 rounded-lg bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-semibold cursor-pointer"
                       >
@@ -739,88 +786,275 @@ const PendingSection: React.FC<{
         </div>
       )}
 
-      {confirming && (
-        <div className="fixed inset-0 z-50 bg-[#09261E]/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-[#E4D9BE] p-5 space-y-4 shadow-2xl">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h3 className="font-display text-xl font-semibold text-[#0D3B2E]">
-                  Verify {confirming.orderNumber}
-                </h3>
-                <p className="text-xs text-[#4A645B]">
-                  {settings.businessName} · Expected credit:{' '}
-                  <strong className="font-mono text-[#0D3B2E]">
-                    {fmtInrPaise(confirming.payableAmountPaise)}
-                  </strong>
-                </p>
+      {confirming && (() => {
+        const isConsultationOrder =
+          confirming.productCategory === 'consultation' || Boolean(confirming.bookingId);
+        const closeModal = () => {
+          setConfirming(null);
+          setPostAction(null);
+          setMeetingLink('');
+          setRejectReason('');
+          setBankChecked(false);
+        };
+        const waConfirmUrl = (() => {
+          if (!postAction) return '';
+          if (postAction.appointment && postAction.decision === 'verified') {
+            return buildWhatsAppVerifyUrl(postAction.appointment) || '';
+          }
+          const phone = cleanPgPhone(postAction.order.customerPhone);
+          if (!phone) return '';
+          const msg =
+            postAction.decision === 'verified'
+              ? [
+                  `Namaste ${postAction.order.customerName},`,
+                  `Your payment of ${fmtInrPaise(postAction.order.payableAmountPaise)} for ${postAction.order.productName} (Ref: ${postAction.order.orderNumber}) has been verified and confirmed!`,
+                  postAction.meetingLink ? `Note / Meeting Link: ${postAction.meetingLink}` : '',
+                  `— ${settings.businessName}`,
+                ]
+                  .filter(Boolean)
+                  .join('\n')
+              : [
+                  `Namaste ${postAction.order.customerName},`,
+                  `We could not verify your payment of ${fmtInrPaise(postAction.order.payableAmountPaise)} for ${postAction.order.productName} (Ref: ${postAction.order.orderNumber}).`,
+                  postAction.reason ? `Reason: ${postAction.reason}` : '',
+                  `Please reply with your payment screenshot / UTR if you have already paid.`,
+                  `— ${settings.businessName}`,
+                ]
+                  .filter(Boolean)
+                  .join('\n');
+          return `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`;
+        })();
+
+        return (
+          <div className="fixed inset-0 z-50 bg-[#09261E]/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="w-full max-w-md bg-white rounded-2xl border border-[#E4D9BE] p-5 space-y-4 shadow-2xl">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-xl font-semibold text-[#0D3B2E]">
+                    {postAction
+                      ? postAction.decision === 'verified'
+                        ? `Verified ${postAction.order.orderNumber}`
+                        : `Rejected ${postAction.order.orderNumber}`
+                      : `Verify ${confirming.orderNumber}`}
+                  </h3>
+                  <p className="text-xs text-[#4A645B]">
+                    {settings.businessName} · Expected credit:{' '}
+                    <strong className="font-mono text-[#0D3B2E]">
+                      {fmtInrPaise((postAction?.order || confirming).payableAmountPaise)}
+                    </strong>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeModal}
+                  aria-label="Close modal"
+                  className="h-8 w-8 rounded-lg border border-[#E4D9BE] flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setConfirming(null)}
-                className="h-8 w-8 rounded-lg border border-[#E4D9BE] flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <label className="flex items-start gap-2.5 rounded-xl border border-[#E4D9BE] bg-[#FAF6EE] p-3 text-xs text-[#355248]">
-              <input
-                type="checkbox"
-                checked={bankChecked}
-                onChange={(e) => setBankChecked(e.target.checked)}
-                className="mt-0.5 accent-[#0D3B2E]"
-              />
-              <span>
-                {confirming.paymentMethod === 'COD'
-                  ? 'Cash payment was collected upon delivery.'
-                  : `I checked my bank statement / UPI app and confirmed exact receipt of ${fmtInrPaise(
-                      confirming.payableAmountPaise
-                    )}.`}
-              </span>
-            </label>
-            <input
-              type="text"
-              value={rejectReason}
-              onChange={(e) => setRejectReason(e.target.value)}
-              placeholder="Optional rejection reason..."
-              className="w-full h-9 rounded-xl border border-[#D8CEB3] px-3 text-xs"
-            />
-            <div className="flex gap-2 justify-end">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    await onReject(confirming, rejectReason);
-                    setConfirming(null);
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-                className="h-9 px-3.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
-              >
-                Reject
-              </button>
-              <button
-                type="button"
-                disabled={!bankChecked || busy}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    await onVerify(confirming);
-                    setConfirming(null);
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-                className="h-9 px-4 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-semibold cursor-pointer disabled:opacity-40"
-              >
-                {busy ? 'Saving...' : 'Confirm Verified'}
-              </button>
+
+              {postAction ? (
+                <div className="space-y-3">
+                  <div
+                    className={`rounded-xl border p-3 text-xs space-y-1.5 ${
+                      postAction.decision === 'verified'
+                        ? 'border-[#1B6650]/30 bg-[#E3EFEA] text-[#0D3B2E]'
+                        : 'border-rose-200 bg-rose-50 text-rose-900'
+                    }`}
+                  >
+                    <p className="font-semibold flex items-center gap-1.5">
+                      {postAction.decision === 'verified' ? (
+                        <CheckCircle2 className="w-4 h-4 text-[#1B6650] shrink-0" />
+                      ) : (
+                        <XCircle className="w-4 h-4 text-rose-700 shrink-0" />
+                      )}
+                      <span>
+                        {postAction.decision === 'verified'
+                          ? postAction.appointment
+                            ? 'Payment verified & consultation booking confirmed!'
+                            : 'Payment verified successfully.'
+                          : postAction.appointment
+                            ? 'Payment rejected & consultation booking updated.'
+                            : 'Payment marked rejected.'}
+                      </span>
+                    </p>
+                    {postAction.meetingLink && (
+                      <p className="break-all">
+                        <strong>Link / Note:</strong> {postAction.meetingLink}
+                      </p>
+                    )}
+                    {postAction.reason && postAction.decision === 'rejected' && (
+                      <p>
+                        <strong>Reason:</strong> {postAction.reason}
+                      </p>
+                    )}
+                    {postAction.syncError && (
+                      <p className="text-rose-700 font-medium">
+                        Booking sync error: {postAction.syncError}
+                      </p>
+                    )}
+                    {postAction.emailResult && (
+                      <p
+                        className={`font-medium ${
+                          postAction.emailResult.sent ? 'text-[#1B6650]' : 'text-rose-700'
+                        }`}
+                      >
+                        Email:{' '}
+                        {postAction.emailResult.sent
+                          ? 'Sent'
+                          : `Failed (${postAction.emailResult.message || 'error'})`}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap gap-2 justify-end">
+                    {postAction.appointment &&
+                      postAction.emailResult &&
+                      !postAction.emailResult.sent && (
+                        <button
+                          type="button"
+                          disabled={resending}
+                          onClick={async () => {
+                            if (!postAction.appointment) return;
+                            setResending(true);
+                            try {
+                              const emailRes = await adminResendPaymentEmail(
+                                postAction.appointment,
+                                postAction.decision
+                              );
+                              setPostAction((prev) =>
+                                prev ? { ...prev, emailResult: emailRes } : null
+                              );
+                            } finally {
+                              setResending(false);
+                            }
+                          }}
+                          className="h-9 px-3.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <Mail className="w-3.5 h-3.5" />
+                          <span>{resending ? 'Sending...' : 'Resend Email'}</span>
+                        </button>
+                      )}
+                    {waConfirmUrl && (
+                      <a
+                        href={waConfirmUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="h-9 px-4 rounded-xl bg-[#1B6650] hover:bg-[#0D3B2E] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <MessageCircle className="w-4 h-4" />
+                        <span>WhatsApp Patient</span>
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={closeModal}
+                      className="h-9 px-4 rounded-xl border border-[#D8CEB3] bg-[#FAF6EE] hover:bg-[#F2EBD9] text-[#0D3B2E] text-xs font-semibold cursor-pointer"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <label className="flex items-start gap-2.5 rounded-xl border border-[#E4D9BE] bg-[#FAF6EE] p-3 text-xs text-[#355248]">
+                    <input
+                      type="checkbox"
+                      checked={bankChecked}
+                      onChange={(e) => setBankChecked(e.target.checked)}
+                      className="mt-0.5 accent-[#0D3B2E]"
+                    />
+                    <span>
+                      {confirming.paymentMethod === 'COD'
+                        ? 'Cash payment was collected upon delivery.'
+                        : `I checked my bank statement / UPI app and confirmed exact receipt of ${fmtInrPaise(
+                            confirming.payableAmountPaise
+                          )}.`}
+                    </span>
+                  </label>
+
+                  {isConsultationOrder && (
+                    <div className="relative">
+                      <Video className="w-4 h-4 text-[#9E7420] absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={meetingLink}
+                        onChange={(e) => setMeetingLink(e.target.value)}
+                        placeholder="Add meeting link or clinic note..."
+                        className="w-full h-9 rounded-xl border border-[#D8CEB3] pl-9 pr-3 text-xs"
+                      />
+                    </div>
+                  )}
+
+                  <input
+                    type="text"
+                    value={rejectReason}
+                    onChange={(e) => setRejectReason(e.target.value)}
+                    placeholder="Optional rejection reason..."
+                    className="w-full h-9 rounded-xl border border-[#D8CEB3] px-3 text-xs"
+                  />
+
+                  <div className="flex flex-wrap gap-2 justify-end">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        const r = rejectReason.trim() || 'Payment credit not found';
+                        try {
+                          const res = await onReject(confirming, r);
+                          setPostAction({
+                            order: confirming,
+                            decision: 'rejected',
+                            meetingLink: '',
+                            reason: r,
+                            appointment: res.updatedAppointment,
+                            emailResult: res.emailResult,
+                            syncError: res.error,
+                          });
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="h-9 px-3.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <XCircle className="w-4 h-4" />
+                      <span>Reject</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!bankChecked || busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        const cleanLink = meetingLink.trim();
+                        try {
+                          const res = await onVerify(confirming, cleanLink);
+                          setPostAction({
+                            order: confirming,
+                            decision: 'verified',
+                            meetingLink: cleanLink,
+                            reason: '',
+                            appointment: res.updatedAppointment,
+                            emailResult: res.emailResult,
+                            syncError: res.error,
+                          });
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="h-9 px-4 rounded-xl bg-[#0D3B2E] hover:bg-[#134E3C] text-[#FAF6EE] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                    >
+                      <CheckCircle2 className="w-4 h-4 text-[#D8B45F]" />
+                      <span>{busy ? 'Verifying...' : 'Verify & Confirm'}</span>
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

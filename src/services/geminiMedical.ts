@@ -8,18 +8,42 @@ import {
   saveDiagnosticFlowUpdate,
 } from '../lib/diagnosticFlowCache';
 
-const getAuthHeaders = async (): Promise<Record<string, string>> => {
+const getAuthHeaders = async (forceRefresh = false): Promise<Record<string, string>> => {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   try {
-    const token = await auth.currentUser?.getIdToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
+    const user = auth.currentUser;
+    if (user) {
+      let token = '';
+      if (forceRefresh) {
+        token = await user.getIdToken(true);
+      } else {
+        const res = await user.getIdTokenResult();
+        token =
+          res.claims?.email_verified === true
+            ? res.token
+            : await user.getIdToken(true);
+      }
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+        headers['X-Firebase-Id-Token'] = token;
+      }
     }
   } catch {
     // Allow fallback handling below if token retrieval fails
   }
   return headers;
 };
+
+async function fetchGeminiWithAuthRetry(url: string, payload: unknown): Promise<Response> {
+  const body = JSON.stringify(payload);
+  let headers = await getAuthHeaders(false);
+  let res = await fetch(url, { method: 'POST', headers, body });
+  if (res.status === 401 && auth.currentUser) {
+    headers = await getAuthHeaders(true);
+    res = await fetch(url, { method: 'POST', headers, body });
+  }
+  return res;
+}
 
 export type PathyMode = 'ayurveda' | 'allopathy' | 'both';
 
@@ -42,6 +66,7 @@ export interface DiagnosticQAHistoryItem {
 export interface DiagnosticCandidate {
   name: string;
   typeOrSubtype: string;
+  acuity?: 'Acute' | 'Subacute' | 'Chronic' | 'Undetermined';
   ayurvedicType?: string;
   modernType?: string;
   reasoning: string;
@@ -1356,12 +1381,7 @@ IMPORTANT:
 2. In recommendedInvestigations, set "isMandatory": true ONLY when an investigation is strictly necessary/mandatory to confirm diagnosis or rule out danger (do NOT mark all tests as mandatory). Always explain WHY each investigation is done in diagnosticPurpose.
 Return ONLY raw valid JSON.`;
 
-    const medicalHeaders = await getAuthHeaders();
-    const apiRes = await fetch('/api/gemini/medical', {
-      method: 'POST',
-      headers: medicalHeaders,
-      body: JSON.stringify({ prompt }),
-    });
+    const apiRes = await fetchGeminiWithAuthRetry('/api/gemini/medical', { prompt });
 
     if (apiRes.ok) {
       const data = await apiRes.json();
@@ -1960,11 +1980,9 @@ export const searchShlokasWithAI = async (
 ): Promise<AIShlokaSearchResult> => {
   const cleanQuery = query.trim() || 'Jwara / General Vyadhi';
   try {
-    const shlokaHeaders = await getAuthHeaders();
-    const res = await fetch('/api/gemini/shloka-search', {
-      method: 'POST',
-      headers: shlokaHeaders,
-      body: JSON.stringify({ query: cleanQuery, acharya }),
+    const res = await fetchGeminiWithAuthRetry('/api/gemini/shloka-search', {
+      query: cleanQuery,
+      acharya,
     });
 
     if (res.ok) {
@@ -2922,11 +2940,10 @@ export const runAdaptiveDiagnosticInterview = async (
   }
 
   try {
-    const headers = await getAuthHeaders();
-    const res = await fetch('/api/gemini/diagnostic-interview', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ ...req, language, oneByOne: isOneByOne }),
+    const res = await fetchGeminiWithAuthRetry('/api/gemini/diagnostic-interview', {
+      ...req,
+      language,
+      oneByOne: isOneByOne,
     });
 
     if (res.ok) {
@@ -2967,10 +2984,16 @@ export const runAdaptiveDiagnosticInterview = async (
           conf >= 82 ||
           req.round >= 6 ||
           normalizedQuestions.length === 0;
+        const rawAcuity = parsed.primaryDiagnosisCandidate?.acuity;
+        const acuity =
+          rawAcuity === 'Acute' || rawAcuity === 'Subacute' || rawAcuity === 'Chronic'
+            ? rawAcuity
+            : undefined;
         const candidate: DiagnosticCandidate = {
           name: parsed.primaryDiagnosisCandidate?.name || req.diseaseHint || 'Working Diagnosis',
           typeOrSubtype:
             parsed.primaryDiagnosisCandidate?.typeOrSubtype || 'Refining exact subtype',
+          acuity,
           ayurvedicType: parsed.primaryDiagnosisCandidate?.ayurvedicType,
           modernType: parsed.primaryDiagnosisCandidate?.modernType,
           reasoning:
@@ -3131,12 +3154,7 @@ export interface ClinicalImageAnalysisRequest {
 export async function analyzeClinicalImage(
   req: ClinicalImageAnalysisRequest
 ): Promise<ClinicalImageAnalysisResult> {
-  const headers = await getAuthHeaders();
-  const res = await fetch('/api/gemini/analyze-image', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(req),
-  });
+  const res = await fetchGeminiWithAuthRetry('/api/gemini/analyze-image', req);
 
   const rawText = await res.text().catch(() => '');
   let data: { error?: string; analysis?: Record<string, unknown>; text?: string } | null = null;
@@ -3222,9 +3240,44 @@ export async function analyzeClinicalImage(
   };
 }
 
+export interface SuspectedDiagnosisSuggestion {
+  diseaseName: string;
+  ayurvedicName: string;
+  modernName: string;
+  acuity: 'Acute' | 'Subacute' | 'Chronic' | 'Undetermined';
+  confidencePercent: number;
+  reasoning: string;
+}
 
-
-
-
-
-
+export async function suggestSuspectedDiagnosis(req: {
+  symptoms: string;
+  duration?: string;
+  notes?: string;
+  patientAge?: number | string;
+  patientGender?: string;
+  prakriti?: string;
+  agni?: string;
+  kostha?: string;
+}): Promise<SuspectedDiagnosisSuggestion> {
+  const res = await fetchGeminiWithAuthRetry('/api/gemini/suggest-diagnosis', req);
+  const data = (await res.json().catch(() => ({}))) as Partial<SuspectedDiagnosisSuggestion> & {
+    error?: string;
+  };
+  if (!res.ok || !data?.diseaseName) {
+    throw new Error(data?.error || `Could not suggest suspected diagnosis (HTTP ${res.status}).`);
+  }
+  return {
+    diseaseName: String(data.diseaseName).trim(),
+    ayurvedicName: String(data.ayurvedicName || '').trim(),
+    modernName: String(data.modernName || '').trim(),
+    acuity:
+      data.acuity === 'Acute' || data.acuity === 'Subacute' || data.acuity === 'Chronic'
+        ? data.acuity
+        : 'Undetermined',
+    confidencePercent:
+      typeof data.confidencePercent === 'number'
+        ? Math.max(0, Math.min(100, Math.round(data.confidencePercent)))
+        : 55,
+    reasoning: String(data.reasoning || '').trim(),
+  };
+}

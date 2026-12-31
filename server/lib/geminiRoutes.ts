@@ -1,4 +1,4 @@
-import { verifyBearerToken } from './firebaseAuth.ts';
+import { verifyBearerTokenWithReason } from './firebaseAuth.ts';
 import {
   enforceMethod,
   parseJsonBody,
@@ -48,9 +48,11 @@ export async function handleGeminiMedical(req: ApiRequest, res: ApiResponse): Pr
   if (!enforceMethod(req, res, ['POST'])) return;
 
   try {
-    const decoded = await verifyBearerToken(req);
+    const { decoded, reason } = await verifyBearerTokenWithReason(req);
     if (!decoded) {
-      sendJson(res, 401, { error: 'Please sign in to run live clinical analysis.' });
+      sendJson(res, 401, {
+        error: `Please sign in to run live clinical analysis (${reason}).`,
+      });
       return;
     }
 
@@ -97,9 +99,11 @@ export async function handleGeminiShlokaSearch(req: ApiRequest, res: ApiResponse
   if (!enforceMethod(req, res, ['POST'])) return;
 
   try {
-    const decoded = await verifyBearerToken(req);
+    const { decoded, reason } = await verifyBearerTokenWithReason(req);
     if (!decoded) {
-      sendJson(res, 401, { error: 'Please sign in to search classical shlokas.' });
+      sendJson(res, 401, {
+        error: `Please sign in to search classical shlokas (${reason}).`,
+      });
       return;
     }
 
@@ -180,9 +184,11 @@ export async function handleGeminiDiagnosticInterview(
   if (!enforceMethod(req, res, ['POST'])) return;
 
   try {
-    const decoded = await verifyBearerToken(req);
+    const { decoded, reason } = await verifyBearerTokenWithReason(req);
     if (!decoded) {
-      sendJson(res, 401, { error: 'Please sign in to run live AI diagnostic questioning.' });
+      sendJson(res, 401, {
+        error: `Please sign in to run live AI diagnostic questioning (${reason}).`,
+      });
       return;
     }
 
@@ -284,26 +290,27 @@ ${pathyInstruction}
 ${languageInstruction}
 
 STRICT REQUIREMENTS:
-1. Act as an experienced doctor trying to pin down the EXACT disease AND its EXACT TYPE/SUBTYPE (for example: if fever -> which Jwara subtype such as Vatika, Paittika, Kaphaja, Sannipatika, Vishama Jwara [Santata/Satata/Anyedyushka/Tritiyaka/Chaturthaka], Sama/Nirama AND which modern fever subtype such as Viral URI, Dengue, Malaria, Enteric/Typhoid, UTI/Bacterial, TB, Inflammatory — and explain WHY based on the collected answers). Apply the same subtype rigor to ANY complaint.
+1. Act as an experienced doctor trying to CONFIRM the suspected disease (${diseaseHint || 'to be determined from symptoms'}), pin down its EXACT TYPE/SUBTYPE (for example: if fever -> which Jwara subtype such as Vatika, Paittika, Kaphaja, Sannipatika, Vishama Jwara [Santata/Satata/Anyedyushka/Tritiyaka/Chaturthaka], Sama/Nirama AND which modern fever subtype such as Viral URI, Dengue, Malaria, Enteric/Typhoid, UTI/Bacterial, TB, Inflammatory), AND clearly determine whether it is **ACUTE, SUBACUTE, or CHRONIC** (Nava vs Jeerna Vyadhi) — and explain WHY based on the collected answers. Apply the same rigor to ANY complaint.
 2. ${countInstruction}
 3. CRITICAL: NEVER repeat, reword, or overlap any question already in "ANSWERS ALREADY COLLECTED".
 4. CRITICAL: Each question MUST include 4 to 6 UNIQUE, CONCRETE, QUESTION-SPECIFIC answer "options" tailored strictly to THAT exact question. NEVER reuse generic options like Yes/No/Mild/Severe across questions.
-5. Update "workingHypothesis", "confidencePercent" (0-100), and "primaryDiagnosisCandidate" reflecting all answers so far.
-6. Set "readyForDiagnosis": true AND return "nextQuestions": [] when confidencePercent >= 82 or round >= 6 (or when the exact disease and subtype are clinically confirmed) so the questionnaire stops immediately.
+5. Update "workingHypothesis", "confidencePercent" (0-100), and "primaryDiagnosisCandidate" (including "acuity": "Acute" | "Subacute" | "Chronic" | "Undetermined") reflecting all answers so far.
+6. Set "readyForDiagnosis": true AND return "nextQuestions": [] when confidencePercent >= 82 or round >= 6 (or when the exact disease, subtype, and acute/chronic stage are clinically confirmed) so the questionnaire stops immediately.
 
 Return ONLY raw valid JSON matching this exact shape:
 {
   "round": ${round},
   "pathyMode": "${pathyMode}",
-  "workingHypothesis": "Concise current clinical impression including leading subtype(s)",
+  "workingHypothesis": "Concise current clinical impression including leading subtype(s) and acute/chronic stage",
   "confidencePercent": 55,
   "readyForDiagnosis": false,
   "primaryDiagnosisCandidate": {
     "name": "Leading disease name",
     "typeOrSubtype": "Exact leading type / subtype (e.g. Vishama Jwara / Tritiyaka or Vivax Malaria suspect)",
-    "ayurvedicType": "Classical Ayurvedic vyadhi & specific dosha/subtype",
-    "modernType": "Modern medical diagnosis & specific subtype/etiology",
-    "reasoning": "2-3 crisp sentences explaining WHY the current symptoms and answers point to this exact type and what still differentiates it from close mimics."
+    "acuity": "Acute",
+    "ayurvedicType": "Classical Ayurvedic vyadhi, Nava/Jeerna stage & specific dosha/subtype",
+    "modernType": "Modern medical diagnosis, acute/chronic course & specific subtype/etiology",
+    "reasoning": "2-3 crisp sentences explaining WHY the current symptoms and answers point to this exact disease, subtype, and acute/chronic course and what still differentiates it from close mimics."
   },
   "nextQuestions": [
     {
@@ -362,9 +369,11 @@ export async function handleGeminiAnalyzeImage(
   if (!enforceMethod(req, res, ['POST'])) return;
 
   try {
-    const decoded = await verifyBearerToken(req);
+    const { decoded, reason } = await verifyBearerTokenWithReason(req);
     if (!decoded) {
-      sendJson(res, 401, { error: 'Please sign in to analyze clinical images.' });
+      sendJson(res, 401, {
+        error: `Please sign in to analyze clinical images (${reason}).`,
+      });
       return;
     }
 
@@ -499,4 +508,112 @@ Provide 2 to 4 items in "differentials" (ordered highest to lowest likelihood), 
   }
 }
 
+export async function handleGeminiSuggestDiagnosis(
+  req: ApiRequest,
+  res: ApiResponse
+): Promise<void> {
+  if (!enforceMethod(req, res, ['POST'])) return;
 
+  try {
+    const { decoded, reason } = await verifyBearerTokenWithReason(req);
+    if (!decoded) {
+      sendJson(res, 401, {
+        error: `Please sign in to get AI suspected diagnosis (${reason}).`,
+      });
+      return;
+    }
+
+    const ai = await getGeminiClient();
+    if (!ai) {
+      sendJson(res, 503, { error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    const body = await parseJsonBody(req);
+    const symptoms = typeof body.symptoms === 'string' ? body.symptoms.trim().slice(0, 3000) : '';
+    if (!symptoms) {
+      sendJson(res, 400, { error: 'Chief complaints / symptoms are required.' });
+      return;
+    }
+
+    const duration = typeof body.duration === 'string' ? body.duration.trim().slice(0, 120) : '';
+    const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 1500) : '';
+    const patientAge =
+      typeof body.patientAge === 'number' || typeof body.patientAge === 'string'
+        ? String(body.patientAge).trim().slice(0, 30)
+        : 'Adult';
+    const patientGender =
+      typeof body.patientGender === 'string' && body.patientGender.trim()
+        ? body.patientGender.trim().slice(0, 30)
+        : 'Unspecified';
+    const prakriti = typeof body.prakriti === 'string' ? body.prakriti.trim().slice(0, 120) : '';
+    const agni = typeof body.agni === 'string' ? body.agni.trim().slice(0, 100) : '';
+    const kostha = typeof body.kostha === 'string' ? body.kostha.trim().slice(0, 100) : '';
+
+    const prompt = `You are a senior dual-trained physician (BAMS Ayurvedic Acharya & MBBS/MD Internal Medicine) reviewing a newly opened patient consultation before the doctor starts questioning.
+Based ONLY on the patient's chief complaint and provided history, suggest the SINGLE most likely suspected disease name (Ayurvedic Vyadhi name with concise Modern correlate in parentheses) so it can pre-fill the doctor's "Suspected Diagnosis" box. The doctor can edit or replace it manually if they disagree, and can then run the follow-up AI questionnaire to confirm the exact disease, type/subtype, and acute vs chronic stage.
+
+PATIENT DETAILS:
+- Age: ${patientAge} | Gender: ${patientGender}
+- Duration: ${duration || 'Not specified'}
+- Prakriti / Agni / Kostha: ${prakriti || 'Not assessed'}${agni ? ` | ${agni}` : ''}${kostha ? ` | ${kostha}` : ''}
+- Chief Complaints / Symptoms: ${symptoms}
+- Past History / Notes: ${notes || 'None'}
+
+Return ONLY raw valid JSON matching this exact shape:
+{
+  "diseaseName": "Concise combined name, e.g. Amlapitta (GERD / Acid Peptic Disease)",
+  "ayurvedicName": "Classical Ayurvedic vyadhi name",
+  "modernName": "Modern medical diagnosis name",
+  "acuity": "Acute | Subacute | Chronic | Undetermined",
+  "confidencePercent": 62,
+  "reasoning": "1-2 crisp sentences explaining why this is the leading suspected diagnosis from the complaint and duration."
+}`;
+
+    const interaction = await ai.interactions.create({
+      model: GEMINI_MODEL,
+      input: prompt,
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+      },
+    });
+
+    const rawText = stripJsonCodeFences(interaction.output_text || '');
+    if (!rawText) {
+      sendJson(res, 502, { error: 'Empty response received from Gemini.' });
+      return;
+    }
+
+    const parsed = JSON.parse(rawText) as Record<string, unknown>;
+    if (!parsed || typeof parsed.diseaseName !== 'string' || !parsed.diseaseName.trim()) {
+      sendJson(res, 502, { error: 'AI did not return a suspected disease name.' });
+      return;
+    }
+
+    sendJson(res, 200, {
+      diseaseName: parsed.diseaseName.trim().slice(0, 160),
+      ayurvedicName:
+        typeof parsed.ayurvedicName === 'string' ? parsed.ayurvedicName.trim().slice(0, 120) : '',
+      modernName:
+        typeof parsed.modernName === 'string' ? parsed.modernName.trim().slice(0, 120) : '',
+      acuity:
+        parsed.acuity === 'Acute' ||
+        parsed.acuity === 'Subacute' ||
+        parsed.acuity === 'Chronic'
+          ? parsed.acuity
+          : 'Undetermined',
+      confidencePercent:
+        typeof parsed.confidencePercent === 'number'
+          ? Math.max(0, Math.min(100, Math.round(parsed.confidencePercent)))
+          : 55,
+      reasoning:
+        typeof parsed.reasoning === 'string' ? parsed.reasoning.trim().slice(0, 400) : '',
+    });
+  } catch (err) {
+    console.error('[geminiRoutes] handleGeminiSuggestDiagnosis failed:', err);
+    const message = err instanceof Error ? err.message : 'Unable to suggest suspected diagnosis.';
+    sendJson(res, 502, { error: message });
+  }
+}

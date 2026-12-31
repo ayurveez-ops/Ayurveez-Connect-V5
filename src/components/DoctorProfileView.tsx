@@ -93,7 +93,7 @@ const DOCTOR_FAQS: Array<{ q: string; a: string }> = [
   },
   {
     q: 'How do I share my personal booking link with patients?',
-    a: 'Open the hamburger menu and tap "My link" or view your Dashboard to copy or share your personal /dr/your-name link on WhatsApp, Instagram, or your clinic board.',
+    a: 'Open the hamburger menu and tap "My Clinic & Link" or view your Dashboard to copy or share your personal /dr/your-name link on WhatsApp, Instagram, or your clinic board.',
   },
   {
     q: 'Why is a patient consultation locked with "Payment pending"?',

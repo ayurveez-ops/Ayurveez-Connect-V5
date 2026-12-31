@@ -2,12 +2,15 @@ import crypto from 'crypto';
 import { getAiSuggestion } from './aiSuggest.ts';
 import { sendPaymentStatusEmail, sendPrescriptionEmail, sendWelcomeEmail } from './email.ts';
 import {
+  ADMIN_EMAIL,
   fetchPublicFirestoreDoc,
   getFirebaseConfig,
+  isAuthorizedPaymentAdminOrStaff,
   isDecodedAdmin,
   parseFirestoreNumber,
   parseFirestoreString,
   verifyBearerToken,
+  verifyBearerTokenWithReason,
 } from './firebaseAuth.ts';
 import {
   enforceMethod,
@@ -831,12 +834,23 @@ export async function handleAdminSendPaymentEmail(
 ): Promise<void> {
   if (!enforceMethod(req, res, ['POST'])) return;
   try {
-    const decoded = await verifyBearerToken(req);
-    if (!isDecodedAdmin(decoded)) {
+    const { decoded, token: bearerToken, reason: authReason } =
+      await verifyBearerTokenWithReason(req);
+    if (!decoded) {
+      sendJson(res, 401, {
+        sent: false,
+        configured: true,
+        message: `Your sign-in session could not be verified (${authReason}). Please sign out, sign in again, and retry.`,
+      });
+      return;
+    }
+    const allowed = await isAuthorizedPaymentAdminOrStaff(decoded, bearerToken);
+    if (!allowed) {
+      const who = decoded.email || decoded.uid;
       sendJson(res, 403, {
         sent: false,
         configured: true,
-        message: 'Only the Ayurveez Connect administrator can verify or reject payments.',
+        message: `Account ${who} does not have administrator or Payment Gateway manager access (primary admin: ${ADMIN_EMAIL}).`,
       });
       return;
     }
