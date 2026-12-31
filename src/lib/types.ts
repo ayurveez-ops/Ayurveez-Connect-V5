@@ -340,6 +340,52 @@ export const WEBSITE_THEMES: ReadonlyArray<WebsiteThemeOption> = [
   },
 ];
 
+export type AiProviderId = 'gemini' | 'groq' | 'openrouter' | 'anthropic' | 'openai';
+
+export const AI_PROVIDER_OPTIONS: ReadonlyArray<{
+  id: AiProviderId;
+  label: string;
+  envVar: string;
+  freeTier: boolean;
+  note: string;
+}> = [
+  {
+    id: 'gemini',
+    label: 'Google Gemini',
+    envVar: 'GEMINI_API_KEY',
+    freeTier: true,
+    note: 'Default engine · Supports text, shlokas & clinical image analysis',
+  },
+  {
+    id: 'groq',
+    label: 'Groq (Llama 3.3 70B)',
+    envVar: 'GROQ_API_KEY',
+    freeTier: true,
+    note: 'Very fast · Free tier available at console.groq.com',
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter (Free Models)',
+    envVar: 'OPENROUTER_API_KEY',
+    freeTier: true,
+    note: 'Free community models available at openrouter.ai',
+  },
+  {
+    id: 'anthropic',
+    label: 'Anthropic Claude (Haiku)',
+    envVar: 'ANTHROPIC_API_KEY',
+    freeTier: false,
+    note: 'Paid API · Strong clinical reasoning fallback',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI (GPT-4o mini)',
+    envVar: 'OPENAI_API_KEY',
+    freeTier: false,
+    note: 'Paid API · Fast structured JSON fallback',
+  },
+];
+
 export interface PlatformSettings {
   platformFeePct: number;
   upiId?: string;
@@ -373,6 +419,10 @@ export interface PlatformSettings {
   contactHours?: string;
   footerTagline?: string;
   socialLinks?: SocialLinkItem[];
+  // AI routing settings (server-side env vars hold API keys; never store keys here)
+  aiMultiProviderEnabled?: boolean;
+  aiPrimaryProvider?: AiProviderId;
+  aiEnabledProviders?: AiProviderId[];
   updatedAt?: unknown;
   updatedBy?: string;
 }

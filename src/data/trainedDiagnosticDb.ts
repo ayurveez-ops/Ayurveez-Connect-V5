@@ -1,4 +1,8 @@
 import type { DiagnosticFlowDoc } from '../lib/diagnosticFlowCache';
+import {
+  matchSymptomMemoryList,
+  type SymptomMemoryEntry,
+} from '../lib/symptomMemory';
 
 /**
  * Bundled code-level trained diagnostic database.
@@ -332,6 +336,91 @@ const BASE_FLOWS: DiagnosticFlowDoc[] = [
   },
 ];
 
+// ---------------------------------------------------------------------------
+// Paste items exported from Admin -> Diagnostic Memory -> Questionnaires here:
+// ---------------------------------------------------------------------------
+export const EXPORTED_DIAGNOSTIC_FLOWS: DiagnosticFlowDoc[] = [];
+
+const ALL_SEED_FLOWS: DiagnosticFlowDoc[] = [...EXPORTED_DIAGNOSTIC_FLOWS, ...BASE_FLOWS];
+
+// ---------------------------------------------------------------------------
+// Bundled symptom-pattern -> suspected diagnosis memory (zero latency, no AI).
+// Paste items exported from Admin -> Diagnostic Memory -> Symptom Memory here:
+// ---------------------------------------------------------------------------
+export const EXPORTED_SYMPTOM_MEMORY: SymptomMemoryEntry[] = [];
+
+const BASE_SYMPTOM_MEMORY: SymptomMemoryEntry[] = [
+  {
+    memoryId: 'ache_body_fever_joint_morning_stiffness_swelling',
+    symptomSignature: 'ache_body_fever_joint_morning_stiffness_swelling',
+    symptomKeywords: ['joint', 'swelling', 'morning', 'stiffness', 'fever', 'body', 'ache'],
+    symptomSummary: 'Multiple joint swelling, morning stiffness >1 hour, body ache, low-grade fever',
+    diseaseName: 'Amavata (Rheumatoid Arthritis)',
+    ayurvedicName: 'Amavata',
+    modernName: 'Rheumatoid Arthritis',
+    acuity: 'Chronic',
+    reasoning: 'Symmetrical joint swelling with prolonged morning stiffness and systemic Ama features classically indicate Amavata.',
+    hitCount: 1,
+    verified: true,
+    source: 'seed',
+    updatedByUid: 'system_seed',
+  },
+  {
+    memoryId: 'acidity_burning_chest_sour_throat',
+    symptomSignature: 'acidity_burning_chest_sour_throat',
+    symptomKeywords: ['burning', 'chest', 'sour', 'acidity', 'throat', 'belching'],
+    symptomSummary: 'Burning sensation in chest and throat with sour belching after meals',
+    diseaseName: 'Amlapitta (Acid Peptic / GERD)',
+    ayurvedicName: 'Amlapitta',
+    modernName: 'Gastroesophageal Reflux Disease (GERD) / Acid Peptic Disorder',
+    acuity: 'Subacute',
+    reasoning: 'Retrosternal burning and sour regurgitation (Amlodgara) point directly to Urdhwaga Amlapitta.',
+    hitCount: 1,
+    verified: true,
+    source: 'seed',
+    updatedByUid: 'system_seed',
+  },
+  {
+    memoryId: 'back_leg_lower_pain_radiating_tingling',
+    symptomSignature: 'back_leg_lower_pain_radiating_tingling',
+    symptomKeywords: ['lower', 'back', 'pain', 'radiating', 'leg', 'tingling'],
+    symptomSummary: 'Lower back pain radiating down one leg with tingling or stiffness',
+    diseaseName: 'Gridhrasi (Sciatica)',
+    ayurvedicName: 'Gridhrasi',
+    modernName: 'Sciatica / Lumbar Radiculopathy',
+    acuity: 'Subacute',
+    reasoning: 'Pain radiating from lumbar region (Kati) along posterior thigh/leg matches classical Gridhrasi.',
+    hitCount: 1,
+    verified: true,
+    source: 'seed',
+    updatedByUid: 'system_seed',
+  },
+  {
+    memoryId: 'clicking_crackling_knee_pain_stairs_stiffness',
+    symptomSignature: 'clicking_crackling_knee_pain_stairs_stiffness',
+    symptomKeywords: ['knee', 'pain', 'clicking', 'crackling', 'stairs', 'stiffness'],
+    symptomSummary: 'Knee joint pain worsened by climbing stairs with crepitus/clicking',
+    diseaseName: 'Sandhivata (Knee Osteoarthritis)',
+    ayurvedicName: 'Sandhivata',
+    modernName: 'Knee Osteoarthritis',
+    acuity: 'Chronic',
+    reasoning: 'Weight-bearing knee pain with crepitus and brief stiffness indicates degenerative Sandhivata.',
+    hitCount: 1,
+    verified: true,
+    source: 'seed',
+    updatedByUid: 'system_seed',
+  },
+];
+
+const ALL_SEED_SYMPTOM_MEMORY: SymptomMemoryEntry[] = [
+  ...EXPORTED_SYMPTOM_MEMORY,
+  ...BASE_SYMPTOM_MEMORY,
+];
+
+export function findSeedSymptomDiagnosis(rawSymptoms: string): SymptomMemoryEntry | null {
+  return matchSymptomMemoryList(rawSymptoms, ALL_SEED_SYMPTOM_MEMORY);
+}
+
 // Index flows by base diseaseKey so lookups for ayurveda/allopathy/both all benefit instantly
 export function findSeedDiagnosticFlow(
   diseaseKey: string,
@@ -339,7 +428,7 @@ export function findSeedDiagnosticFlow(
   language: 'en' | 'hi' = 'en'
 ): DiagnosticFlowDoc | null {
   if (!diseaseKey || language === 'hi') return null;
-  const exact = BASE_FLOWS.find((f) => f.diseaseKey === diseaseKey || diseaseKey.includes(f.diseaseKey));
+  const exact = ALL_SEED_FLOWS.find((f) => f.diseaseKey === diseaseKey || diseaseKey.includes(f.diseaseKey));
   if (!exact) return null;
 
   const filteredQuestions = exact.questions.filter((q) => {

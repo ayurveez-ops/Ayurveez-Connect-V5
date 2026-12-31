@@ -7,6 +7,11 @@ import {
   pickNextCachedQuestion,
   saveDiagnosticFlowUpdate,
 } from '../lib/diagnosticFlowCache';
+import {
+  lookupSymptomDiagnosisMemory,
+  saveSymptomDiagnosisMemory,
+} from '../lib/symptomMemory';
+import { findSeedSymptomDiagnosis } from '../data/trainedDiagnosticDb';
 
 const getAuthHeaders = async (forceRefresh = false): Promise<Record<string, string>> => {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -1972,17 +1977,86 @@ export interface AIShlokaSearchResult {
     meaning: string;
   }[];
   isLiveAI?: boolean;
+  providerUsed?: string;
+  fromCache?: boolean;
+}
+
+const SHLOKA_CACHE_KEY = 'ayurveez_shloka_cache_v1';
+const SHLOKA_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SHLOKA_CACHE_MAX = 60;
+
+const DIAGNOSIS_CACHE_KEY = 'ayurveez_diag_cache_v1';
+const DIAGNOSIS_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DIAGNOSIS_CACHE_MAX = 80;
+
+interface CacheEnvelope<T> {
+  v: T;
+  ts: number;
+}
+
+function readLocalCache<T>(storageKey: string, entryKey: string, ttlMs: number): T | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, CacheEnvelope<T>>;
+    const hit = map?.[entryKey];
+    if (!hit || !hit.ts || Date.now() - hit.ts > ttlMs) return null;
+    return hit.v;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalCache<T>(
+  storageKey: string,
+  entryKey: string,
+  value: T,
+  maxEntries: number
+): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const raw = window.localStorage.getItem(storageKey);
+    const map: Record<string, CacheEnvelope<T>> = raw ? JSON.parse(raw) : {};
+    map[entryKey] = { v: value, ts: Date.now() };
+    const entries = Object.entries(map);
+    if (entries.length > maxEntries) {
+      entries
+        .sort((a, b) => (a[1]?.ts || 0) - (b[1]?.ts || 0))
+        .slice(0, entries.length - maxEntries)
+        .forEach(([k]) => {
+          delete map[k];
+        });
+    }
+    window.localStorage.setItem(storageKey, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 export const searchShlokasWithAI = async (
   query: string,
-  acharya: string = 'all'
+  acharya: string = 'all',
+  forceRefresh = false
 ): Promise<AIShlokaSearchResult> => {
   const cleanQuery = query.trim() || 'Jwara / General Vyadhi';
+  const cacheEntryKey = `${cleanQuery.toLowerCase().replace(/\s+/g, ' ')}|${acharya.toLowerCase()}`;
+  if (!forceRefresh) {
+    const cached = readLocalCache<AIShlokaSearchResult>(
+      SHLOKA_CACHE_KEY,
+      cacheEntryKey,
+      SHLOKA_CACHE_TTL_MS
+    );
+    if (cached && cached.diseaseShloka?.shlokaSanskrit) {
+      return { ...cached, fromCache: true };
+    }
+  }
+
   try {
     const res = await fetchGeminiWithAuthRetry('/api/gemini/shloka-search', {
       query: cleanQuery,
       acharya,
+      forceRefresh,
     });
 
     if (res.ok) {
@@ -1990,10 +2064,14 @@ export const searchShlokasWithAI = async (
       if (data && data.text) {
         const parsed = JSON.parse(data.text) as AIShlokaSearchResult;
         if (parsed && parsed.diseaseShloka?.shlokaSanskrit) {
-          return {
+          const resultObj: AIShlokaSearchResult = {
             ...parsed,
             isLiveAI: true,
+            providerUsed: typeof data.providerUsed === 'string' ? data.providerUsed : undefined,
+            fromCache: Boolean(data.fromCache),
           };
+          writeLocalCache(SHLOKA_CACHE_KEY, cacheEntryKey, resultObj, SHLOKA_CACHE_MAX);
+          return resultObj;
         }
       }
     }
@@ -3247,9 +3325,84 @@ export interface SuspectedDiagnosisSuggestion {
   acuity: 'Acute' | 'Subacute' | 'Chronic' | 'Undetermined';
   confidencePercent: number;
   reasoning: string;
+  providerUsed?: string;
+  fromCache?: boolean;
+}
+
+export interface AiProviderStatusItem {
+  id: 'gemini' | 'groq' | 'openrouter' | 'anthropic' | 'openai';
+  label: string;
+  envVar: string;
+  configured: boolean;
+  freeTier: boolean;
+  model: string;
+  note: string;
+}
+
+export async function fetchAiProvidersStatus(): Promise<{
+  providers: AiProviderStatusItem[];
+  routing?: {
+    aiMultiProviderEnabled: boolean;
+    aiPrimaryProvider: AiProviderStatusItem['id'];
+    aiEnabledProviders: AiProviderStatusItem['id'][];
+  };
+}> {
+  const headers = await getAuthHeaders(false);
+  let res = await fetch('/api/ai/status', { method: 'GET', headers });
+  if (res.status === 401 && auth.currentUser) {
+    const freshHeaders = await getAuthHeaders(true);
+    res = await fetch('/api/ai/status', { method: 'GET', headers: freshHeaders });
+  }
+  const data = (await res.json().catch(() => ({}))) as {
+    providers?: AiProviderStatusItem[];
+    routing?: {
+      aiMultiProviderEnabled: boolean;
+      aiPrimaryProvider: AiProviderStatusItem['id'];
+      aiEnabledProviders: AiProviderStatusItem['id'][];
+    };
+    error?: string;
+  };
+  if (!res.ok || !Array.isArray(data.providers)) {
+    throw new Error(data.error || `Could not check AI status (HTTP ${res.status}).`);
+  }
+  return { providers: data.providers, routing: data.routing };
+}
+
+function buildDiagnosisCacheKey(req: {
+  appointmentId?: string;
+  symptoms: string;
+  duration?: string;
+  notes?: string;
+  patientAge?: number | string;
+  patientGender?: string;
+  prakriti?: string;
+  agni?: string;
+  kostha?: string;
+}): { aptKey: string | null; symptomKey: string } {
+  const clean = (v?: string | number) =>
+    String(v ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, ' ');
+  const symptomKey = `sx:${[
+    clean(req.symptoms),
+    clean(req.duration),
+    clean(req.patientAge),
+    clean(req.patientGender),
+    clean(req.prakriti),
+    clean(req.agni),
+    clean(req.kostha),
+    clean(req.notes),
+  ]
+    .join('|')
+    .slice(0, 500)}`;
+  const aptId = clean(req.appointmentId);
+  return { aptKey: aptId ? `apt:${aptId}|${symptomKey.slice(0, 120)}` : null, symptomKey };
 }
 
 export async function suggestSuspectedDiagnosis(req: {
+  appointmentId?: string;
+  forceRefresh?: boolean;
   symptoms: string;
   duration?: string;
   notes?: string;
@@ -3259,6 +3412,69 @@ export async function suggestSuspectedDiagnosis(req: {
   agni?: string;
   kostha?: string;
 }): Promise<SuspectedDiagnosisSuggestion> {
+  const { aptKey, symptomKey } = buildDiagnosisCacheKey(req);
+  if (!req.forceRefresh) {
+    // 1. Appointment / exact local cache
+    const hitByApt = aptKey
+      ? readLocalCache<SuspectedDiagnosisSuggestion>(
+          DIAGNOSIS_CACHE_KEY,
+          aptKey,
+          DIAGNOSIS_CACHE_TTL_MS
+        )
+      : null;
+    if (hitByApt?.diseaseName) {
+      return { ...hitByApt, fromCache: true };
+    }
+    const hitBySymptoms = readLocalCache<SuspectedDiagnosisSuggestion>(
+      DIAGNOSIS_CACHE_KEY,
+      symptomKey,
+      DIAGNOSIS_CACHE_TTL_MS
+    );
+    if (hitBySymptoms?.diseaseName) {
+      return { ...hitBySymptoms, fromCache: true };
+    }
+
+    // 2. Bundled static code memory (instant, 0 DB/AI cost)
+    const seedHit = findSeedSymptomDiagnosis(req.symptoms);
+    if (seedHit?.diseaseName) {
+      const seedRes: SuspectedDiagnosisSuggestion = {
+        diseaseName: seedHit.diseaseName,
+        ayurvedicName: seedHit.ayurvedicName || '',
+        modernName: seedHit.modernName || '',
+        acuity: seedHit.acuity || 'Undetermined',
+        confidencePercent: 85,
+        reasoning: seedHit.reasoning || 'Matched from built-in diagnostic memory.',
+        providerUsed: 'Code Memory',
+        fromCache: true,
+      };
+      if (aptKey) writeLocalCache(DIAGNOSIS_CACHE_KEY, aptKey, seedRes, DIAGNOSIS_CACHE_MAX);
+      writeLocalCache(DIAGNOSIS_CACHE_KEY, symptomKey, seedRes, DIAGNOSIS_CACHE_MAX);
+      return seedRes;
+    }
+
+    // 3. Shared de-identified Firestore symptom memory (reuses verified/learned cases across doctors)
+    const memHit = await lookupSymptomDiagnosisMemory(req.symptoms);
+    if (memHit?.diseaseName) {
+      const memRes: SuspectedDiagnosisSuggestion = {
+        diseaseName: memHit.diseaseName,
+        ayurvedicName: memHit.ayurvedicName || '',
+        modernName: memHit.modernName || '',
+        acuity: memHit.acuity || 'Undetermined',
+        confidencePercent: memHit.verified ? 88 : 74,
+        reasoning:
+          memHit.reasoning ||
+          (memHit.verified
+            ? 'Matched from verified clinic diagnostic memory.'
+            : 'Matched from previously learned diagnostic memory.'),
+        providerUsed: memHit.verified ? 'Verified Memory' : 'Memory',
+        fromCache: true,
+      };
+      if (aptKey) writeLocalCache(DIAGNOSIS_CACHE_KEY, aptKey, memRes, DIAGNOSIS_CACHE_MAX);
+      writeLocalCache(DIAGNOSIS_CACHE_KEY, symptomKey, memRes, DIAGNOSIS_CACHE_MAX);
+      return memRes;
+    }
+  }
+
   const res = await fetchGeminiWithAuthRetry('/api/gemini/suggest-diagnosis', req);
   const data = (await res.json().catch(() => ({}))) as Partial<SuspectedDiagnosisSuggestion> & {
     error?: string;
@@ -3266,7 +3482,7 @@ export async function suggestSuspectedDiagnosis(req: {
   if (!res.ok || !data?.diseaseName) {
     throw new Error(data?.error || `Could not suggest suspected diagnosis (HTTP ${res.status}).`);
   }
-  return {
+  const result: SuspectedDiagnosisSuggestion = {
     diseaseName: String(data.diseaseName).trim(),
     ayurvedicName: String(data.ayurvedicName || '').trim(),
     modernName: String(data.modernName || '').trim(),
@@ -3279,5 +3495,25 @@ export async function suggestSuspectedDiagnosis(req: {
         ? Math.max(0, Math.min(100, Math.round(data.confidencePercent)))
         : 55,
     reasoning: String(data.reasoning || '').trim(),
+    providerUsed: typeof data.providerUsed === 'string' ? data.providerUsed : undefined,
+    fromCache: Boolean(data.fromCache),
   };
+
+  if (aptKey) {
+    writeLocalCache(DIAGNOSIS_CACHE_KEY, aptKey, result, DIAGNOSIS_CACHE_MAX);
+  }
+  writeLocalCache(DIAGNOSIS_CACHE_KEY, symptomKey, result, DIAGNOSIS_CACHE_MAX);
+
+  // Learn this de-identified pattern into shared Firestore memory for future instant reuse
+  void saveSymptomDiagnosisMemory({
+    symptoms: req.symptoms,
+    diseaseName: result.diseaseName,
+    ayurvedicName: result.ayurvedicName,
+    modernName: result.modernName,
+    acuity: result.acuity,
+    reasoning: result.reasoning,
+    source: 'ai',
+  });
+
+  return result;
 }

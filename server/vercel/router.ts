@@ -13,6 +13,7 @@ import {
   handleYoupiWebhook,
 } from '../lib/handlers.ts';
 import {
+  handleAiProvidersStatus,
   handleGeminiAnalyzeImage,
   handleGeminiDiagnosticInterview,
   handleGeminiMedical,
@@ -114,6 +115,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     }
     if (pathname === '/api/ai-suggest') {
       await handleAiSuggest(req, res);
+      return;
+    }
+    if (pathname === '/api/ai/status') {
+      await handleAiProvidersStatus(req, res);
       return;
     }
     if (pathname === '/api/gemini/medical') {

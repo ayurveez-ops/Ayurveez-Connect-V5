@@ -2154,37 +2154,435 @@ async function handleAiSuggest(req, res) {
   }
 }
 
-// server/lib/geminiRoutes.ts
+// server/lib/aiRouter.ts
+import { GoogleGenAI } from "@google/genai";
 var GEMINI_MODEL = "gemini-helium";
-var MAX_PROMPT_LENGTH = 24e3;
-var MAX_SHLOKA_QUERY_LENGTH = 240;
-var MAX_IMAGE_BASE64_LENGTH = 4 * 1024 * 1024;
-var ALLOWED_IMAGE_MIME_TYPES = /* @__PURE__ */ new Set(["image/jpeg", "image/png", "image/webp"]);
-async function getGeminiClient() {
-  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
+var ALL_PROVIDER_IDS = ["gemini", "groq", "openrouter", "anthropic", "openai"];
+var cachedGeminiClient = null;
+var cachedGeminiKey = "";
+function getGeminiApiKey() {
+  return (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
+}
+function getGeminiClientSingleton() {
+  const apiKey = getGeminiApiKey();
   if (!apiKey) return null;
-  const { GoogleGenAI } = await import("@google/genai");
-  return new GoogleGenAI({
+  if (cachedGeminiClient && cachedGeminiKey === apiKey) {
+    return cachedGeminiClient;
+  }
+  cachedGeminiKey = apiKey;
+  cachedGeminiClient = new GoogleGenAI({
     apiKey,
     httpOptions: { headers: { "User-Agent": "aistudio-build" } }
   });
+  return cachedGeminiClient;
+}
+function getProviderApiKey(id) {
+  switch (id) {
+    case "gemini":
+      return getGeminiApiKey();
+    case "groq":
+      return (process.env.GROQ_API_KEY || "").trim();
+    case "openrouter":
+      return (process.env.OPENROUTER_API_KEY || "").trim();
+    case "anthropic":
+      return (process.env.ANTHROPIC_API_KEY || "").trim();
+    case "openai":
+      return (process.env.OPENAI_API_KEY || "").trim();
+  }
+}
+function getProviderModel(id) {
+  switch (id) {
+    case "gemini":
+      return GEMINI_MODEL;
+    case "groq":
+      return (process.env.GROQ_MODEL || "").trim() || "llama-3.3-70b-versatile";
+    case "openrouter":
+      return (process.env.OPENROUTER_MODEL || "").trim() || "meta-llama/llama-3.3-70b-instruct:free";
+    case "anthropic":
+      return (process.env.ANTHROPIC_MODEL || "").trim() || "claude-3-5-haiku-latest";
+    case "openai":
+      return (process.env.OPENAI_MODEL || "").trim() || "gpt-4o-mini";
+  }
+}
+function getAiProvidersStatusList() {
+  return [
+    {
+      id: "gemini",
+      label: "Google Gemini",
+      envVar: "GEMINI_API_KEY",
+      configured: Boolean(getProviderApiKey("gemini")),
+      freeTier: true,
+      model: getProviderModel("gemini"),
+      note: "Default engine \xB7 Supports text, shlokas & clinical image analysis"
+    },
+    {
+      id: "groq",
+      label: "Groq (Llama 3.3 70B)",
+      envVar: "GROQ_API_KEY",
+      configured: Boolean(getProviderApiKey("groq")),
+      freeTier: true,
+      model: getProviderModel("groq"),
+      note: "Ultra-fast responses \xB7 Free API key at console.groq.com"
+    },
+    {
+      id: "openrouter",
+      label: "OpenRouter (Free Models)",
+      envVar: "OPENROUTER_API_KEY",
+      configured: Boolean(getProviderApiKey("openrouter")),
+      freeTier: true,
+      model: getProviderModel("openrouter"),
+      note: "Free models available \xB7 API key at openrouter.ai"
+    },
+    {
+      id: "anthropic",
+      label: "Anthropic Claude (Haiku)",
+      envVar: "ANTHROPIC_API_KEY",
+      configured: Boolean(getProviderApiKey("anthropic")),
+      freeTier: false,
+      model: getProviderModel("anthropic"),
+      note: "Paid API \xB7 High quality clinical reasoning fallback"
+    },
+    {
+      id: "openai",
+      label: "OpenAI (GPT-4o mini)",
+      envVar: "OPENAI_API_KEY",
+      configured: Boolean(getProviderApiKey("openai")),
+      freeTier: false,
+      model: getProviderModel("openai"),
+      note: "Paid API \xB7 Fast structured JSON fallback"
+    }
+  ];
 }
 function stripJsonCodeFences(raw) {
   const trimmed = raw.trim();
   if (trimmed.startsWith("```")) {
     return trimmed.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
   }
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace > 0 && lastBrace > firstBrace) {
+    return trimmed.slice(firstBrace, lastBrace + 1).trim();
+  }
   return trimmed;
 }
+var ROUTING_CACHE_TTL_MS = 3e4;
+var cachedRouting = null;
+function isValidProviderId(val) {
+  return typeof val === "string" && ALL_PROVIDER_IDS.includes(val);
+}
+async function getAdminAiRoutingSettings(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && cachedRouting && cachedRouting.expiresAtMs > now) {
+    return cachedRouting.settings;
+  }
+  const defaults = {
+    aiMultiProviderEnabled: false,
+    aiPrimaryProvider: "gemini",
+    aiEnabledProviders: ["gemini"]
+  };
+  try {
+    const fields = await fetchPublicFirestoreDoc("settings/platform");
+    if (fields) {
+      const enabledBool = fields.aiMultiProviderEnabled?.booleanValue === true;
+      const rawPrimary = fields.aiPrimaryProvider?.stringValue;
+      const primary = isValidProviderId(rawPrimary) ? rawPrimary : "gemini";
+      const arrValues = fields.aiEnabledProviders?.arrayValue?.values;
+      const parsedList = Array.isArray(arrValues) ? Array.from(
+        new Set(
+          arrValues.map((v) => v?.stringValue).filter((v) => isValidProviderId(v))
+        )
+      ) : ["gemini"];
+      if (parsedList.length === 0) parsedList.push("gemini");
+      const settings = {
+        aiMultiProviderEnabled: enabledBool,
+        aiPrimaryProvider: primary,
+        aiEnabledProviders: parsedList
+      };
+      cachedRouting = { settings, expiresAtMs: now + ROUTING_CACHE_TTL_MS };
+      return settings;
+    }
+  } catch (err) {
+    console.warn("[aiRouter] Could not read settings/platform; defaulting to Gemini only.", err);
+  }
+  cachedRouting = { settings: defaults, expiresAtMs: now + ROUTING_CACHE_TTL_MS };
+  return defaults;
+}
+function resolveProviderChain(settings) {
+  if (!settings.aiMultiProviderEnabled) {
+    return getProviderApiKey("gemini") ? ["gemini"] : [];
+  }
+  const allowed = new Set(settings.aiEnabledProviders);
+  const ordered = [];
+  const pushIfReady = (id) => {
+    if (!ordered.includes(id) && getProviderApiKey(id)) {
+      ordered.push(id);
+    }
+  };
+  if (allowed.has(settings.aiPrimaryProvider)) {
+    pushIfReady(settings.aiPrimaryProvider);
+  }
+  for (const id of settings.aiEnabledProviders) {
+    pushIfReady(id);
+  }
+  pushIfReady("gemini");
+  return ordered;
+}
+async function withTimeout(promise, timeoutMs, label) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+      })
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+async function invokeGeminiJson(prompt, timeoutMs) {
+  const ai = getGeminiClientSingleton();
+  if (!ai) throw new Error("GEMINI_API_KEY is not configured on the server.");
+  const interaction = await withTimeout(
+    ai.interactions.create({
+      model: GEMINI_MODEL,
+      input: prompt,
+      store: false,
+      response_format: {
+        type: "text",
+        mime_type: "application/json"
+      }
+    }),
+    timeoutMs,
+    "Gemini"
+  );
+  return stripJsonCodeFences(interaction.output_text || "");
+}
+async function invokeOpenAiCompatibleJson(url, apiKey, model, prompt, timeoutMs, extraHeaders, label = "AI") {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+      ...extraHeaders || {}
+    },
+    body: JSON.stringify({
+      model,
+      messages: [
+        {
+          role: "system",
+          content: "Respond strictly with a single valid raw JSON object matching the user schema. No markdown fences or prose."
+        },
+        { role: "user", content: prompt }
+      ],
+      temperature: 0.2,
+      response_format: { type: "json_object" }
+    }),
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`${label} HTTP ${res.status}: ${errText.slice(0, 180)}`);
+  }
+  const data = await res.json();
+  const content = data?.choices?.[0]?.message?.content || "";
+  return stripJsonCodeFences(content);
+}
+async function invokeAnthropicJson(prompt, timeoutMs) {
+  const apiKey = getProviderApiKey("anthropic");
+  const model = getProviderModel("anthropic");
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01"
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: 2048,
+      system: "Respond strictly with a single valid raw JSON object matching the user schema. Do not include markdown fences or extra text.",
+      messages: [{ role: "user", content: prompt }],
+      temperature: 0.2
+    }),
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`Claude HTTP ${res.status}: ${errText.slice(0, 180)}`);
+  }
+  const data = await res.json();
+  const text = (data?.content || []).filter((c) => c?.type === "text" && typeof c.text === "string").map((c) => c.text).join("");
+  return stripJsonCodeFences(text);
+}
+async function invokeProviderById(id, prompt, timeoutMs) {
+  switch (id) {
+    case "gemini":
+      return invokeGeminiJson(prompt, timeoutMs);
+    case "groq":
+      return invokeOpenAiCompatibleJson(
+        "https://api.groq.com/openai/v1/chat/completions",
+        getProviderApiKey("groq"),
+        getProviderModel("groq"),
+        prompt,
+        timeoutMs,
+        void 0,
+        "Groq"
+      );
+    case "openrouter":
+      return invokeOpenAiCompatibleJson(
+        "https://openrouter.ai/api/v1/chat/completions",
+        getProviderApiKey("openrouter"),
+        getProviderModel("openrouter"),
+        prompt,
+        timeoutMs,
+        {
+          "HTTP-Referer": process.env.PUBLIC_SITE_URL || "https://ayurveezconnect.com",
+          "X-Title": "Ayurveez Connect"
+        },
+        "OpenRouter"
+      );
+    case "openai":
+      return invokeOpenAiCompatibleJson(
+        "https://api.openai.com/v1/chat/completions",
+        getProviderApiKey("openai"),
+        getProviderModel("openai"),
+        prompt,
+        timeoutMs,
+        void 0,
+        "OpenAI"
+      );
+    case "anthropic":
+      return invokeAnthropicJson(prompt, timeoutMs);
+  }
+}
+async function callAiJsonWithRouting(prompt, opts) {
+  const settings = await getAdminAiRoutingSettings();
+  const chain = resolveProviderChain(settings);
+  if (chain.length === 0) {
+    throw new Error("GEMINI_API_KEY is not configured on the server.");
+  }
+  const attempted = [];
+  let lastError = null;
+  for (let i = 0; i < chain.length; i++) {
+    const providerId = chain[i];
+    attempted.push(providerId);
+    const hasBackup = i < chain.length - 1;
+    const perCallTimeout = opts?.timeoutMs ?? (hasBackup ? 25e3 : 6e4);
+    try {
+      const rawText = await invokeProviderById(providerId, prompt, perCallTimeout);
+      if (!rawText) {
+        throw new Error(`Empty response from ${providerId}.`);
+      }
+      JSON.parse(rawText);
+      return { text: rawText, providerUsed: providerId, attemptedProviders: attempted };
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `[aiRouter] Provider "${providerId}" failed (${msg})${hasBackup ? " \u2014 trying next backup." : "."}`
+      );
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("All configured AI providers failed to respond.");
+}
+async function callGeminiVisionJson(base64Data, mimeType, prompt, timeoutMs = 22e3) {
+  const ai = getGeminiClientSingleton();
+  if (!ai) {
+    throw new Error("GEMINI_API_KEY is not configured on the server.");
+  }
+  const interaction = await withTimeout(
+    ai.interactions.create({
+      model: GEMINI_MODEL,
+      input: [
+        {
+          type: "image",
+          mime_type: mimeType,
+          data: base64Data
+        },
+        {
+          type: "text",
+          text: prompt
+        }
+      ],
+      store: false,
+      response_format: {
+        type: "text",
+        mime_type: "application/json"
+      }
+    }),
+    timeoutMs,
+    "Gemini Vision"
+  );
+  return stripJsonCodeFences(interaction.output_text || "");
+}
+var BoundedTtlCache = class {
+  constructor(maxEntries, ttlMs) {
+    this.store = /* @__PURE__ */ new Map();
+    this.maxEntries = maxEntries;
+    this.ttlMs = ttlMs;
+  }
+  get(key) {
+    const entry = this.store.get(key);
+    if (!entry) return null;
+    if (entry.expiresAtMs <= Date.now()) {
+      this.store.delete(key);
+      return null;
+    }
+    this.store.delete(key);
+    this.store.set(key, entry);
+    return entry.value;
+  }
+  set(key, value) {
+    if (this.store.size >= this.maxEntries) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey !== void 0) this.store.delete(oldestKey);
+    }
+    this.store.set(key, { value, expiresAtMs: Date.now() + this.ttlMs });
+  }
+};
+
+// server/lib/geminiRoutes.ts
+var MAX_PROMPT_LENGTH = 24e3;
+var MAX_SHLOKA_QUERY_LENGTH = 240;
+var MAX_IMAGE_BASE64_LENGTH = 4 * 1024 * 1024;
+var ALLOWED_IMAGE_MIME_TYPES = /* @__PURE__ */ new Set(["image/jpeg", "image/png", "image/webp"]);
+var shlokaCache = new BoundedTtlCache(
+  150,
+  6 * 60 * 60 * 1e3
+);
+var diagnosisCache = new BoundedTtlCache(
+  200,
+  30 * 60 * 1e3
+);
+function normalizeCacheKey(parts) {
+  return parts.map((p) => p.trim().toLowerCase().replace(/\s+/g, " ")).join("|").slice(0, 600);
+}
 var ACHARYA_DISPLAY_MAP = {
-  all: "Any Classical Samhita (Charaka, Sushruta, Vagbhata, Chakradatta, Sharangadhara, or Kashyapa)",
+  all: "Classical Samhita (Charaka, Sushruta, Vagbhata, Chakradatta, Sharangadhara, or Kashyapa)",
   charaka: "Acharya Charaka (Charaka Samhita)",
   sushruta: "Acharya Sushruta (Sushruta Samhita)",
   vagbhata: "Acharya Vagbhata (Ashtanga Hridaya)",
   chakradatta: "Acharya Chakrapani Datta (Chakradatta)",
   sharangadhara: "Acharya Sharangadhara (Sharangadhara Samhita)",
-  kashyapa: "Acharya Kashyapa (Kashyapa Samhita / Vriddhajivakiya Tantra \u2014 Kaumarabhritya)"
+  kashyapa: "Acharya Kashyapa (Kashyapa Samhita \u2014 Kaumarabhritya)"
 };
+async function handleAiProvidersStatus(req, res) {
+  if (!enforceMethod(req, res, ["GET"])) return;
+  try {
+    const { decoded, reason } = await verifyBearerTokenWithReason(req);
+    if (!decoded) {
+      sendJson(res, 401, { error: `Sign-in required (${reason}).` });
+      return;
+    }
+    const routing = await getAdminAiRoutingSettings(true);
+    const providers = getAiProvidersStatusList();
+    sendJson(res, 200, { providers, routing });
+  } catch (err) {
+    console.error("[geminiRoutes] handleAiProvidersStatus failed:", err);
+    sendJson(res, 500, { error: "Could not check AI provider status." });
+  }
+}
 async function handleGeminiMedical(req, res) {
   if (!enforceMethod(req, res, ["POST"])) return;
   try {
@@ -2195,33 +2593,14 @@ async function handleGeminiMedical(req, res) {
       });
       return;
     }
-    const ai = await getGeminiClient();
-    if (!ai) {
-      sendJson(res, 503, { error: "GEMINI_API_KEY is not configured on the server." });
-      return;
-    }
     const body = await parseJsonBody(req);
     const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
     if (!prompt || prompt.length > MAX_PROMPT_LENGTH) {
       sendJson(res, 400, { error: "Please provide a valid clinical analysis prompt." });
       return;
     }
-    const interaction = await ai.interactions.create({
-      model: GEMINI_MODEL,
-      input: prompt,
-      store: false,
-      response_format: {
-        type: "text",
-        mime_type: "application/json"
-      }
-    });
-    const rawText = stripJsonCodeFences(interaction.output_text || "");
-    if (!rawText) {
-      sendJson(res, 502, { error: "Empty response received from Gemini." });
-      return;
-    }
-    JSON.parse(rawText);
-    sendJson(res, 200, { text: rawText });
+    const result = await callAiJsonWithRouting(prompt);
+    sendJson(res, 200, { text: result.text, providerUsed: result.providerUsed });
   } catch (err) {
     console.error("[geminiRoutes] handleGeminiMedical failed:", err);
     const message = err instanceof Error ? err.message : "Clinical AI request failed.";
@@ -2238,11 +2617,6 @@ async function handleGeminiShlokaSearch(req, res) {
       });
       return;
     }
-    const ai = await getGeminiClient();
-    if (!ai) {
-      sendJson(res, 503, { error: "GEMINI_API_KEY is not configured on the server." });
-      return;
-    }
     const body = await parseJsonBody(req);
     const query = typeof body.query === "string" ? body.query.trim() : "";
     const acharyaRaw = typeof body.acharya === "string" ? body.acharya.trim().toLowerCase() : "all";
@@ -2250,51 +2624,42 @@ async function handleGeminiShlokaSearch(req, res) {
       sendJson(res, 400, { error: "Please provide a valid disease or shloka query." });
       return;
     }
+    const cacheKey = normalizeCacheKey([query, acharyaRaw]);
+    if (!body.forceRefresh) {
+      const cached = shlokaCache.get(cacheKey);
+      if (cached) {
+        sendJson(res, 200, { text: cached.text, providerUsed: cached.providerUsed, fromCache: true });
+        return;
+      }
+    }
     const acharyaAuthority = ACHARYA_DISPLAY_MAP[acharyaRaw] || ACHARYA_DISPLAY_MAP.all;
-    const prompt = `You are a classical Ayurveda scholar assisting a qualified BAMS physician.
-Search your classical Samhita knowledge for the disease/concept: "${query}"
-Preferred authority: ${acharyaAuthority}.
-
-Return ONLY valid raw JSON matching this exact shape:
+    const prompt = `Ayurveda scholar for a BAMS doctor. Query: "${query}". Authority: ${acharyaAuthority}.
+Return ONLY compact raw JSON (concise meanings, 1-2 chikitsaShlokas):
 {
-  "queryTitle": "Classical Ayurvedic name (Modern correlate)",
-  "acharyaAuthority": "Authoritative Acharya & Samhita name",
+  "queryTitle": "Ayurvedic name (Modern correlate)",
+  "acharyaAuthority": "Acharya & Samhita",
   "diseaseShloka": {
-    "shlokaSanskrit": "Authentic Devanagari Sanskrit shloka strictly for this condition (or 'NA' if not directly described)",
-    "shlokaTransliteration": "IAST or readable Latin transliteration",
-    "meaning": "Accurate clinical English meaning",
-    "sourceBook": "Exact Samhita name",
-    "chapterAndVerse": "Sthana, chapter and verse reference"
+    "shlokaSanskrit": "Devanagari shloka or 'NA'",
+    "shlokaTransliteration": "Transliteration",
+    "meaning": "1 crisp clinical sentence",
+    "sourceBook": "Samhita",
+    "chapterAndVerse": "Chapter & verse"
   },
-  "chikitsaSutra": "Primary classical principle of treatment",
-  "chikitsaSutraReference": "Exact Samhita chapter & verse reference",
+  "chikitsaSutra": "Primary treatment principle",
+  "chikitsaSutraReference": "Reference",
   "chikitsaShlokas": [
     {
-      "title": "Descriptive clinical heading",
-      "reference": "Exact Samhita reference",
-      "shlokaSanskrit": "Authentic Devanagari Sanskrit verse",
-      "shlokaTransliteration": "Readable transliteration",
-      "meaning": "Concise English clinical meaning"
+      "title": "Short heading",
+      "reference": "Reference",
+      "shlokaSanskrit": "Devanagari verse",
+      "shlokaTransliteration": "Transliteration",
+      "meaning": "1 crisp sentence"
     }
   ]
-}
-Include 1 to 3 relevant chikitsaShlokas.`;
-    const interaction = await ai.interactions.create({
-      model: GEMINI_MODEL,
-      input: prompt,
-      store: false,
-      response_format: {
-        type: "text",
-        mime_type: "application/json"
-      }
-    });
-    const rawText = stripJsonCodeFences(interaction.output_text || "");
-    if (!rawText) {
-      sendJson(res, 502, { error: "Empty response received from Gemini." });
-      return;
-    }
-    JSON.parse(rawText);
-    sendJson(res, 200, { text: rawText });
+}`;
+    const result = await callAiJsonWithRouting(prompt);
+    shlokaCache.set(cacheKey, { text: result.text, providerUsed: result.providerUsed });
+    sendJson(res, 200, { text: result.text, providerUsed: result.providerUsed });
   } catch (err) {
     console.error("[geminiRoutes] handleGeminiShlokaSearch failed:", err);
     const message = err instanceof Error ? err.message : "Shloka search AI request failed.";
@@ -2309,11 +2674,6 @@ async function handleGeminiDiagnosticInterview(req, res) {
       sendJson(res, 401, {
         error: `Please sign in to run live AI diagnostic questioning (${reason}).`
       });
-      return;
-    }
-    const ai = await getGeminiClient();
-    if (!ai) {
-      sendJson(res, 503, { error: "GEMINI_API_KEY is not configured on the server." });
       return;
     }
     const body = await parseJsonBody(req);
@@ -2334,107 +2694,65 @@ async function handleGeminiDiagnosticInterview(req, res) {
     const pathyMode = rawPathy === "ayurveda" || rawPathy === "allopathy" ? rawPathy : "both";
     const rawLang = typeof body.language === "string" ? body.language.trim().toLowerCase() : "en";
     const language = rawLang === "hi" ? "hi" : "en";
-    const languageInstruction = language === "hi" ? `IMPORTANT LANGUAGE RULE: Write EVERY question, EVERY answer option, "purpose", "workingHypothesis", and "reasoning" in clear, natural conversational HINDI (Devanagari script) that a doctor can read directly to a Hindi-speaking patient. Keep classical Ayurvedic/medical terms understandable by adding the standard term in parentheses where helpful (e.g. "\u0915\u094D\u092F\u093E \u092C\u0941\u0916\u093E\u0930 \u090F\u0915 \u0926\u093F\u0928 \u091B\u094B\u0921\u093C\u0915\u0930 \u0906\u0924\u093E \u0939\u0948 (\u0935\u093F\u0937\u092E \u091C\u094D\u0935\u0930 / \u092E\u0932\u0947\u0930\u093F\u092F\u093E \u0938\u0902\u0926\u0947\u0939)?").` : `LANGUAGE RULE: Write all questions, options, purpose, workingHypothesis, and reasoning in clear clinical English.`;
+    const languageInstruction = language === "hi" ? `Write all questions, options, purpose, workingHypothesis, and reasoning in natural conversational HINDI (Devanagari).` : `Write in crisp clinical English.`;
     const rawRound = Number(body.round);
     const round = Number.isFinite(rawRound) && rawRound >= 1 ? Math.min(Math.floor(rawRound), 6) : 1;
     const qaHistoryRaw = Array.isArray(body.qaHistory) ? body.qaHistory : [];
     const qaHistory = qaHistoryRaw.slice(0, 30).map((item) => {
       if (!item || typeof item !== "object") return null;
       const rec = item;
-      const question = typeof rec.question === "string" ? rec.question.trim().slice(0, 400) : "";
-      const answer = typeof rec.answer === "string" ? rec.answer.trim().slice(0, 400) : "";
+      const question = typeof rec.question === "string" ? rec.question.trim().slice(0, 300) : "";
+      const answer = typeof rec.answer === "string" ? rec.answer.trim().slice(0, 300) : "";
       const pathy = typeof rec.pathy === "string" ? rec.pathy.trim().slice(0, 20) : "";
       if (!question || !answer) return null;
       return { question, answer, pathy };
     }).filter((x) => x !== null);
     const isOneByOne = Boolean(body.oneByOne);
-    const pathyInstruction = pathyMode === "ayurveda" ? `Ask ONLY Ayurvedic clinical questions (Nidana Panchaka, Dosha-Dushya predominance, Sama vs Nirama, Agni/Kostha, Kala/diurnal aggravation, Upashaya-Anupashaya, Srotas signs${Number(patientAge) > 0 && Number(patientAge) <= 18 ? ", Kashyapa Samhita Kaumarabhritya signs/Vedanadhyaya" : ""}). Every question in "nextQuestions" MUST have "pathy": "ayurveda".` : pathyMode === "allopathy" ? `Ask ONLY Modern Medicine / Allopathic clinical questions (exact symptom timeline/pattern, review of systems, associated signs, exposures, comorbidities, medication history, red flags, and diagnostic discriminators). Every question in "nextQuestions" MUST have "pathy": "allopathy".` : `Alternate between Ayurveda and Allopathy / Modern Medicine questions across turns so both perspectives narrow down the exact subtype (for round ${round}, prefer "${round % 2 === 1 ? "allopathy" : "ayurveda"}" if returning 1 question, or a balanced mix if returning multiple).`;
+    const pathyInstruction = pathyMode === "ayurveda" ? `Ask ONLY Ayurvedic questions (Dosha-Dushya, Sama/Nirama, Agni/Kostha, Kala, Upashaya). pathy="ayurveda".` : pathyMode === "allopathy" ? `Ask ONLY Modern Medicine questions (timeline, ROS, exposures, red flags, discriminators). pathy="allopathy".` : `Alternate Ayurveda & Allopathy across turns (prefer "${round % 2 === 1 ? "allopathy" : "ayurveda"}" for 1 question).`;
     const historyBlock = qaHistory.length > 0 ? `
-ANSWERS ALREADY COLLECTED FROM PATIENT (STRICTLY DO NOT REPEAT OR PARAPHRASE ANY OF THESE):
-${qaHistory.map(
-      (qa, i) => `${i + 1}. [${(qa.pathy || "clinical").toUpperCase()}] Q: ${qa.question}
-   Patient Answer: ${qa.answer}`
-    ).join("\n")}` : "\nANSWERS ALREADY COLLECTED: None yet (this is the very first question).";
-    const countInstruction = isOneByOne ? `Return EXACTLY 1 brand-new, highest-yield NEXT question in "nextQuestions" adapted directly to the patient's previous answer to narrow down the exact disease AND subtype.` : `Generate EXACTLY 2 high-yield, non-overlapping diagnostic questions in "nextQuestions" ordered sequentially from broadest discriminator to exact subtype discriminator. If earlier answers are already provided (in ANSWERS ALREADY COLLECTED), adapt the 2 new questions strictly to those answers. If the disease AND its exact type/subtype can already be confirmed with confidence >= 82%, set "readyForDiagnosis": true and return "nextQuestions": [].`;
-    const prompt = `You are a senior dual-trained physician (BAMS Ayurvedic Acharya & MBBS/MD Internal Medicine${Number(patientAge) > 0 && Number(patientAge) <= 18 ? " + Pediatrics / Kaumarabhritya" : ""}) interviewing a patient through the attending doctor to reach an ACCURATE FINAL DIAGNOSIS including the EXACT TYPE / SUBTYPE and clear clinical reasoning WHY.
-
-PATIENT PROFILE:
-- Age: ${patientAge}, Gender: ${patientGender}
-- Prakriti: ${prakriti} | Agni: ${agni} | Kostha: ${kostha}
-- Duration: ${duration}
-- Suspected Condition / Hint: ${diseaseHint || "None \u2014 determine purely from symptoms & answers"}
-- Chief Complaints / Symptoms: ${symptoms || diseaseHint}
-- Past History / Notes: ${notes || "None"}
-- Question Step / Round: ${round}
-- Selected Diagnostic Pathy: ${pathyMode.toUpperCase()}
-- Output Language: ${language === "hi" ? "HINDI (Devanagari)" : "ENGLISH"}
+ASKED (DO NOT REPEAT):
+${qaHistory.map((qa, i) => `${i + 1}. Q: ${qa.question} -> A: ${qa.answer}`).join("\n")}` : "";
+    const countInstruction = isOneByOne ? `Return EXACTLY 1 highest-yield next question.` : `Return 2 non-overlapping questions (or [] if confidencePercent >= 82 or round >= 6).`;
+    const prompt = `Senior BAMS + MBBS physician confirming suspected disease, exact subtype, and Acute/Subacute/Chronic stage.
+Age:${patientAge} | Gender:${patientGender} | Duration:${duration} | Prakriti:${prakriti} | Agni:${agni} | Kostha:${kostha}
+Hint:${diseaseHint || "None"} | Symptoms:${symptoms || diseaseHint} | Notes:${notes || "None"} | Round:${round} | Pathy:${pathyMode}
 ${historyBlock}
+Rules: ${pathyInstruction} ${languageInstruction} ${countInstruction} Never repeat asked Qs. Give 4-5 question-specific options (no generic Yes/No). Keep "reasoning" to 1-2 short sentences.
 
-DIAGNOSTIC PATHY RULE:
-${pathyInstruction}
-
-${languageInstruction}
-
-STRICT REQUIREMENTS:
-1. Act as an experienced doctor trying to CONFIRM the suspected disease (${diseaseHint || "to be determined from symptoms"}), pin down its EXACT TYPE/SUBTYPE (for example: if fever -> which Jwara subtype such as Vatika, Paittika, Kaphaja, Sannipatika, Vishama Jwara [Santata/Satata/Anyedyushka/Tritiyaka/Chaturthaka], Sama/Nirama AND which modern fever subtype such as Viral URI, Dengue, Malaria, Enteric/Typhoid, UTI/Bacterial, TB, Inflammatory), AND clearly determine whether it is **ACUTE, SUBACUTE, or CHRONIC** (Nava vs Jeerna Vyadhi) \u2014 and explain WHY based on the collected answers. Apply the same rigor to ANY complaint.
-2. ${countInstruction}
-3. CRITICAL: NEVER repeat, reword, or overlap any question already in "ANSWERS ALREADY COLLECTED".
-4. CRITICAL: Each question MUST include 4 to 6 UNIQUE, CONCRETE, QUESTION-SPECIFIC answer "options" tailored strictly to THAT exact question. NEVER reuse generic options like Yes/No/Mild/Severe across questions.
-5. Update "workingHypothesis", "confidencePercent" (0-100), and "primaryDiagnosisCandidate" (including "acuity": "Acute" | "Subacute" | "Chronic" | "Undetermined") reflecting all answers so far.
-6. Set "readyForDiagnosis": true AND return "nextQuestions": [] when confidencePercent >= 82 or round >= 6 (or when the exact disease, subtype, and acute/chronic stage are clinically confirmed) so the questionnaire stops immediately.
-
-Return ONLY raw valid JSON matching this exact shape:
+Return ONLY raw JSON:
 {
   "round": ${round},
   "pathyMode": "${pathyMode}",
-  "workingHypothesis": "Concise current clinical impression including leading subtype(s) and acute/chronic stage",
-  "confidencePercent": 55,
+  "workingHypothesis": "Short impression with subtype & acute/chronic stage",
+  "confidencePercent": 60,
   "readyForDiagnosis": false,
   "primaryDiagnosisCandidate": {
-    "name": "Leading disease name",
-    "typeOrSubtype": "Exact leading type / subtype (e.g. Vishama Jwara / Tritiyaka or Vivax Malaria suspect)",
+    "name": "Disease name",
+    "typeOrSubtype": "Exact type/subtype",
     "acuity": "Acute",
-    "ayurvedicType": "Classical Ayurvedic vyadhi, Nava/Jeerna stage & specific dosha/subtype",
-    "modernType": "Modern medical diagnosis, acute/chronic course & specific subtype/etiology",
-    "reasoning": "2-3 crisp sentences explaining WHY the current symptoms and answers point to this exact disease, subtype, and acute/chronic course and what still differentiates it from close mimics."
+    "ayurvedicType": "Ayurvedic vyadhi, Nava/Jeerna & dosha subtype",
+    "modernType": "Modern diagnosis & subtype",
+    "reasoning": "1-2 short sentences why."
   },
   "nextQuestions": [
     {
       "id": "q_r${round}_1",
-      "question": "Clear doctor-style question to ask the patient",
+      "question": "Short direct question",
       "pathy": "${pathyMode === "allopathy" ? "allopathy" : "ayurveda"}",
-      "purpose": "Short phrase explaining which subtypes this differentiates",
-      "options": [
-        "Specific clinical option 1",
-        "Specific clinical option 2",
-        "Specific clinical option 3",
-        "Specific clinical option 4"
-      ]
+      "purpose": "Subtype clue",
+      "options": ["Option 1", "Option 2", "Option 3", "Option 4"]
     }
   ]
 }`;
-    const interaction = await ai.interactions.create({
-      model: GEMINI_MODEL,
-      input: prompt,
-      store: false,
-      response_format: {
-        type: "text",
-        mime_type: "application/json"
-      }
-    });
-    const rawText = stripJsonCodeFences(interaction.output_text || "");
-    if (!rawText) {
-      sendJson(res, 502, { error: "Empty response received from Gemini." });
-      return;
-    }
-    const parsed = JSON.parse(rawText);
+    const result = await callAiJsonWithRouting(prompt);
+    const parsed = JSON.parse(result.text);
     const hasQuestions = Array.isArray(parsed.nextQuestions) && parsed.nextQuestions.length > 0;
     const isConfirmed = Boolean(parsed.readyForDiagnosis) || typeof parsed.confidencePercent === "number" && parsed.confidencePercent >= 82;
     if (!hasQuestions && !isConfirmed) {
       sendJson(res, 502, { error: "AI returned no follow-up questions." });
       return;
     }
-    sendJson(res, 200, { text: rawText });
+    sendJson(res, 200, { text: result.text, providerUsed: result.providerUsed });
   } catch (err) {
     console.error("[geminiRoutes] handleGeminiDiagnosticInterview failed:", err);
     const message = err instanceof Error ? err.message : "Adaptive diagnostic interview request failed.";
@@ -2449,11 +2767,6 @@ async function handleGeminiAnalyzeImage(req, res) {
       sendJson(res, 401, {
         error: `Please sign in to analyze clinical images (${reason}).`
       });
-      return;
-    }
-    const ai = await getGeminiClient();
-    if (!ai) {
-      sendJson(res, 503, { error: "GEMINI_API_KEY is not configured on the server." });
       return;
     }
     const body = await parseJsonBody(req);
@@ -2486,83 +2799,43 @@ async function handleGeminiAnalyzeImage(req, res) {
     const agni = typeof body.agni === "string" ? body.agni.trim().slice(0, 100) : "";
     const kostha = typeof body.kostha === "string" ? body.kostha.trim().slice(0, 100) : "";
     const notes = typeof body.notes === "string" ? body.notes.trim().slice(0, 1500) : "";
-    const prompt = `You are a senior integrative clinician (Dermatology / Internal Medicine + BAMS Ayurvedic Acharya, Kushtha & Twak Roga specialist) assisting a qualified doctor.
-Carefully inspect the attached clinical photograph together with the patient's symptoms, duration, and history. Correlate visible morphology (lesion type, border, color, scaling, distribution, discharge, lichenification, vesicles, pustules, pigment change, erythema, hair/nail/swelling cues) directly with the clinical history to produce a ranked differential assessment.
+    const prompt = `Senior Dermatology/Internal Medicine + BAMS Acharya inspecting a clinical photo with history. Be honest if photo is unclear.
+Age:${patientAge} | Gender:${patientGender} | Duration:${duration || "NA"} | Prakriti/Agni/Kostha:${prakriti || "NA"}/${agni || "NA"}/${kostha || "NA"}
+Symptoms:${symptoms || "NA"} | Hint:${diseaseHint || "None"} | Notes:${notes || "None"}
 
-If the image is NOT a clear clinical photo (e.g., blurry, dark, unrelated object, or unreadable), honestly state that in "imageQualityNote" and lower confidence accordingly \u2014 never fabricate findings.
-
-PATIENT CONTEXT:
-- Age: ${patientAge} | Gender: ${patientGender}
-- Prakriti / Agni / Kostha: ${prakriti || "Not assessed"}${agni ? ` | ${agni}` : ""}${kostha ? ` | ${kostha}` : ""}
-- Chief Complaints / Symptoms: ${symptoms || "Not provided"}
-- Duration of Symptoms: ${duration || "Not provided"}
-- Doctor's Suspected Condition / Hint: ${diseaseHint || "None"}
-- Past History / Notes: ${notes || "None"}
-
-Return ONLY valid raw JSON matching this exact shape:
+Return ONLY compact raw JSON (2-3 differentials, 2-3 questions, 1-2 short sentences for reasoning):
 {
   "imageQuality": "good" | "limited" | "unclear",
-  "imageQualityNote": "Brief note on photo lighting, focus, or whether a closer photo is needed",
-  "visualFindings": [
-    "Objective visual finding 1 (morphology, color, margin, scaling, distribution, etc.)",
-    "Objective visual finding 2"
-  ],
-  "symptomCorrelation": "2-3 crisp sentences explaining how the visual pattern matches or differs from the reported symptoms and duration",
+  "imageQualityNote": "Short note",
+  "visualFindings": ["Concise finding 1", "Concise finding 2"],
+  "symptomCorrelation": "1-2 crisp sentences",
   "primaryImpression": {
-    "conditionName": "Most likely combined label, e.g. Tinea Corporis (Dadru Kushtha)",
-    "ayurvedicName": "Specific classical Ayurvedic Vyadhi & dosha subtype (e.g. Dadru Kushtha \u2014 Kapha-Pitta Pradhana)",
-    "modernName": "Specific Modern / dermatological diagnosis (e.g. Dermatophytosis / Tinea Corporis)",
+    "conditionName": "Combined label",
+    "ayurvedicName": "Ayurvedic vyadhi & subtype",
+    "modernName": "Modern diagnosis",
     "confidencePercent": 72,
-    "reasoning": "Why this tops the differential when combining visual findings + symptoms + duration"
+    "reasoning": "1-2 short sentences"
   },
   "differentials": [
-    {
-      "conditionName": "Name",
-      "ayurvedicName": "Ayurvedic correlate",
-      "modernName": "Modern correlate",
-      "confidencePercent": 60,
-      "whyConsider": "Short differentiating clue"
-    }
+    {"conditionName": "Name", "ayurvedicName": "Ayurvedic", "modernName": "Modern", "confidencePercent": 55, "whyConsider": "Short clue"}
   ],
-  "questionsToConfirm": [
-    "High-yield question for the doctor to ask the patient to differentiate the top mimics"
-  ],
-  "recommendedInvestigations": [
-    "e.g., KOH mount microscopy, Wood's lamp exam, CBC/IgE, skin scraping, blood sugar"
-  ],
-  "redFlags": [
-    "Any urgent warning signs requiring immediate escalation or in-person dermatology review"
-  ],
-  "suggestedSummaryForSymptoms": "Concise 1-2 line clinical visual summary the doctor can optionally append to chief complaints",
-  "clinicalDisclaimer": "AI visual decision support only. Confirm by direct clinical examination, history, and appropriate investigations before prescribing."
-}
-Provide 2 to 4 items in "differentials" (ordered highest to lowest likelihood), 2 to 4 in "questionsToConfirm", and 1 to 3 in "recommendedInvestigations".`;
-    const interaction = await ai.interactions.create({
-      model: GEMINI_MODEL,
-      input: [
-        {
-          type: "image",
-          mime_type: mimeType,
-          data: base64Data
-        },
-        {
-          type: "text",
-          text: prompt
-        }
-      ],
-      store: false,
-      response_format: {
-        type: "text",
-        mime_type: "application/json"
-      }
-    });
-    const rawText = stripJsonCodeFences(interaction.output_text || "");
+  "questionsToConfirm": ["Short question"],
+  "recommendedInvestigations": ["Short test"],
+  "redFlags": ["Warning if any"],
+  "suggestedSummaryForSymptoms": "1 concise visual summary line",
+  "clinicalDisclaimer": "AI decision support only. Confirm clinically before prescribing."
+}`;
+    const rawText = await callGeminiVisionJson(
+      base64Data,
+      mimeType,
+      prompt
+    );
     if (!rawText) {
       sendJson(res, 502, { error: "Empty response received from Gemini image analysis." });
       return;
     }
     const parsed = JSON.parse(rawText);
-    sendJson(res, 200, { analysis: parsed, text: rawText });
+    sendJson(res, 200, { analysis: parsed, text: rawText, providerUsed: "gemini" });
   } catch (err) {
     console.error("[geminiRoutes] handleGeminiAnalyzeImage failed:", err);
     const message = err instanceof Error ? err.message : "Clinical image analysis failed.";
@@ -2579,11 +2852,6 @@ async function handleGeminiSuggestDiagnosis(req, res) {
       });
       return;
     }
-    const ai = await getGeminiClient();
-    if (!ai) {
-      sendJson(res, 503, { error: "GEMINI_API_KEY is not configured on the server." });
-      return;
-    }
     const body = await parseJsonBody(req);
     const symptoms = typeof body.symptoms === "string" ? body.symptoms.trim().slice(0, 3e3) : "";
     if (!symptoms) {
@@ -2597,52 +2865,46 @@ async function handleGeminiSuggestDiagnosis(req, res) {
     const prakriti = typeof body.prakriti === "string" ? body.prakriti.trim().slice(0, 120) : "";
     const agni = typeof body.agni === "string" ? body.agni.trim().slice(0, 100) : "";
     const kostha = typeof body.kostha === "string" ? body.kostha.trim().slice(0, 100) : "";
-    const prompt = `You are a senior dual-trained physician (BAMS Ayurvedic Acharya & MBBS/MD Internal Medicine) reviewing a newly opened patient consultation before the doctor starts questioning.
-Based ONLY on the patient's chief complaint and provided history, suggest the SINGLE most likely suspected disease name (Ayurvedic Vyadhi name with concise Modern correlate in parentheses) so it can pre-fill the doctor's "Suspected Diagnosis" box. The doctor can edit or replace it manually if they disagree, and can then run the follow-up AI questionnaire to confirm the exact disease, type/subtype, and acute vs chronic stage.
-
-PATIENT DETAILS:
-- Age: ${patientAge} | Gender: ${patientGender}
-- Duration: ${duration || "Not specified"}
-- Prakriti / Agni / Kostha: ${prakriti || "Not assessed"}${agni ? ` | ${agni}` : ""}${kostha ? ` | ${kostha}` : ""}
-- Chief Complaints / Symptoms: ${symptoms}
-- Past History / Notes: ${notes || "None"}
-
-Return ONLY raw valid JSON matching this exact shape:
-{
-  "diseaseName": "Concise combined name, e.g. Amlapitta (GERD / Acid Peptic Disease)",
-  "ayurvedicName": "Classical Ayurvedic vyadhi name",
-  "modernName": "Modern medical diagnosis name",
-  "acuity": "Acute | Subacute | Chronic | Undetermined",
-  "confidencePercent": 62,
-  "reasoning": "1-2 crisp sentences explaining why this is the leading suspected diagnosis from the complaint and duration."
-}`;
-    const interaction = await ai.interactions.create({
-      model: GEMINI_MODEL,
-      input: prompt,
-      store: false,
-      response_format: {
-        type: "text",
-        mime_type: "application/json"
+    const cacheKey = normalizeCacheKey([
+      symptoms,
+      duration,
+      String(patientAge),
+      patientGender,
+      prakriti,
+      agni,
+      kostha,
+      notes
+    ]);
+    if (!body.forceRefresh) {
+      const cached = diagnosisCache.get(cacheKey);
+      if (cached) {
+        sendJson(res, 200, { ...cached, fromCache: true });
+        return;
       }
-    });
-    const rawText = stripJsonCodeFences(interaction.output_text || "");
-    if (!rawText) {
-      sendJson(res, 502, { error: "Empty response received from Gemini." });
-      return;
     }
-    const parsed = JSON.parse(rawText);
+    const prompt = `BAMS+MBBS doctor. Predict the SINGLE most likely suspected disease (Ayurvedic name + Modern in parentheses) and acuity. Keep reasoning strictly 1-2 short sentences.
+Age:${patientAge} | Gender:${patientGender} | Duration:${duration || "NA"} | Prakriti/Agni/Kostha:${prakriti || "NA"}/${agni || "NA"}/${kostha || "NA"}
+Symptoms:${symptoms} | Notes:${notes || "None"}
+
+Return ONLY raw JSON:
+{"diseaseName":"Amlapitta (GERD)","ayurvedicName":"Amlapitta","modernName":"GERD","acuity":"Acute|Subacute|Chronic|Undetermined","confidencePercent":65,"reasoning":"1-2 short sentences."}`;
+    const result = await callAiJsonWithRouting(prompt);
+    const parsed = JSON.parse(result.text);
     if (!parsed || typeof parsed.diseaseName !== "string" || !parsed.diseaseName.trim()) {
       sendJson(res, 502, { error: "AI did not return a suspected disease name." });
       return;
     }
-    sendJson(res, 200, {
+    const payload = {
       diseaseName: parsed.diseaseName.trim().slice(0, 160),
       ayurvedicName: typeof parsed.ayurvedicName === "string" ? parsed.ayurvedicName.trim().slice(0, 120) : "",
       modernName: typeof parsed.modernName === "string" ? parsed.modernName.trim().slice(0, 120) : "",
       acuity: parsed.acuity === "Acute" || parsed.acuity === "Subacute" || parsed.acuity === "Chronic" ? parsed.acuity : "Undetermined",
       confidencePercent: typeof parsed.confidencePercent === "number" ? Math.max(0, Math.min(100, Math.round(parsed.confidencePercent))) : 55,
-      reasoning: typeof parsed.reasoning === "string" ? parsed.reasoning.trim().slice(0, 400) : ""
-    });
+      reasoning: typeof parsed.reasoning === "string" ? parsed.reasoning.trim().slice(0, 260) : "",
+      providerUsed: result.providerUsed
+    };
+    diagnosisCache.set(cacheKey, payload);
+    sendJson(res, 200, payload);
   } catch (err) {
     console.error("[geminiRoutes] handleGeminiSuggestDiagnosis failed:", err);
     const message = err instanceof Error ? err.message : "Unable to suggest suspected diagnosis.";
@@ -2738,6 +3000,10 @@ async function handler(req, res) {
     }
     if (pathname === "/api/ai-suggest") {
       await handleAiSuggest(req, res);
+      return;
+    }
+    if (pathname === "/api/ai/status") {
+      await handleAiProvidersStatus(req, res);
       return;
     }
     if (pathname === "/api/gemini/medical") {

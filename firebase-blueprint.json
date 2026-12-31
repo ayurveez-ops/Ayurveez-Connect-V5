@@ -556,6 +556,29 @@
       },
       "required": ["flowId", "diseaseKey", "diseaseLabel", "pathyMode", "questions", "branches", "confirmedSubtypes", "hitCount", "updatedByUid", "createdAt", "updatedAt"]
     },
+    "SymptomDiagnosisMemory": {
+      "title": "SymptomDiagnosisMemory",
+      "description": "De-identified symptom-pattern to suspected/confirmed disease memory shared across approved doctors and reviewed/exported by admin (strictly no patient PII).",
+      "type": "object",
+      "properties": {
+        "memoryId": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "symptomSignature": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[a-z0-9_]+$" },
+        "symptomKeywords": { "type": "array", "description": "Up to 20 normalized symptom keywords." },
+        "symptomSummary": { "type": "string", "minLength": 2, "maxLength": 280 },
+        "diseaseName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "ayurvedicName": { "type": "string", "maxLength": 160 },
+        "modernName": { "type": "string", "maxLength": 160 },
+        "acuity": { "type": "string", "enum": ["Acute", "Subacute", "Chronic", "Undetermined"] },
+        "reasoning": { "type": "string", "maxLength": 360 },
+        "hitCount": { "type": "number" },
+        "verified": { "type": "boolean" },
+        "source": { "type": "string", "enum": ["ai", "doctor", "admin", "seed"] },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memoryId", "symptomSignature", "symptomKeywords", "symptomSummary", "diseaseName", "acuity", "hitCount", "verified", "source", "updatedByUid", "createdAt", "updatedAt"]
+    },
     "MedicineOrder": {
       "title": "MedicineOrder",
       "description": "Admin-managed medicine order quote, discount, built-in checkout payment link, and tracking metadata linked to an approved prescription.",
@@ -620,6 +643,7 @@
     "/appointments/{appointmentId}": { "schema": { "$ref": "Appointment" }, "description": "Patient appointments, payment verification, payout records, and doctor consultation queue." },
     "/prescriptions/{prescriptionId}": { "schema": { "$ref": "Prescription" }, "description": "Consultation notes and prescriptions (drafts private to doctor/admin; allowed only for confirmed bookings)." },
     "/diagnostic_flows/{flowId}": { "schema": { "$ref": "DiagnosticFlow" }, "description": "De-identified shared disease diagnostic question trees and confirmed subtypes cached across consultations for approved doctors." },
+    "/symptom_diagnosis_memory/{memoryId}": { "schema": { "$ref": "SymptomDiagnosisMemory" }, "description": "De-identified symptom-pattern to confirmed disease mappings reused before calling live AI, reviewable and exportable by admin." },
     "/medicine_orders/{orderId}": { "schema": { "$ref": "MedicineOrder" }, "description": "Admin-managed medicine order quotes, discounts, payment links, and tracking details." }
   }
 }

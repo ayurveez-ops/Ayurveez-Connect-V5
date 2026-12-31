@@ -54,6 +54,7 @@ import {
   type PaymentQuote,
   type PayoutMethod,
   type PayoutStatus,
+  type AiProviderId,
   type PlatformSettings,
   type Prescription,
   type ScheduleByMode,
@@ -1003,6 +1004,9 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
     footerTagline:
       'Verified Ayurvedic consultations, digital prescriptions, and holistic clinic care — from home.',
     socialLinks: [],
+    aiMultiProviderEnabled: false,
+    aiPrimaryProvider: 'gemini',
+    aiEnabledProviders: ['gemini'],
   };
   try {
     const snap = await getDoc(doc(db, 'settings', 'platform'));
@@ -1015,6 +1019,25 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
       data.websiteTheme === 'neem'
         ? data.websiteTheme
         : 'forest';
+    const validProvidersSet = new Set<AiProviderId>([
+      'gemini',
+      'groq',
+      'openrouter',
+      'anthropic',
+      'openai',
+    ]);
+    const aiPrimary: AiProviderId =
+      data.aiPrimaryProvider && validProvidersSet.has(data.aiPrimaryProvider)
+        ? data.aiPrimaryProvider
+        : 'gemini';
+    const aiEnabled: AiProviderId[] = Array.isArray(data.aiEnabledProviders)
+      ? Array.from(
+          new Set(
+            data.aiEnabledProviders.filter((p): p is AiProviderId => validProvidersSet.has(p))
+          )
+        )
+      : ['gemini'];
+    if (aiEnabled.length === 0) aiEnabled.push('gemini');
     return {
       ...defaults,
       ...data,
@@ -1026,6 +1049,9 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
           ? data.platformFeePct
           : defaults.platformFeePct,
       socialLinks: Array.isArray(data.socialLinks) ? data.socialLinks : [],
+      aiMultiProviderEnabled: data.aiMultiProviderEnabled === true,
+      aiPrimaryProvider: aiPrimary,
+      aiEnabledProviders: aiEnabled,
     };
   } catch {
     return defaults;
@@ -1126,6 +1152,22 @@ export async function adminUpdatePlatformSettings(
       contactHours: (merged.contactHours ?? '').trim().slice(0, 120),
       footerTagline: (merged.footerTagline ?? '').trim().slice(0, 300),
       socialLinks: cleanSocials,
+      aiMultiProviderEnabled: merged.aiMultiProviderEnabled === true,
+      aiPrimaryProvider: ((): AiProviderId => {
+        const valid = new Set<AiProviderId>(['gemini', 'groq', 'openrouter', 'anthropic', 'openai']);
+        return merged.aiPrimaryProvider && valid.has(merged.aiPrimaryProvider)
+          ? merged.aiPrimaryProvider
+          : 'gemini';
+      })(),
+      aiEnabledProviders: ((): AiProviderId[] => {
+        const valid = new Set<string>(['gemini', 'groq', 'openrouter', 'anthropic', 'openai']);
+        const raw: string[] = Array.isArray(merged.aiEnabledProviders)
+          ? merged.aiEnabledProviders
+          : ['gemini'];
+        const cleaned = Array.from(new Set(raw.filter((p): p is AiProviderId => valid.has(p))));
+        if (!cleaned.includes('gemini')) cleaned.unshift('gemini');
+        return cleaned.slice(0, 5);
+      })(),
       updatedBy: adminEmail.trim().slice(0, 200),
       updatedAt: serverTimestamp(),
     });

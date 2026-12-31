@@ -77,6 +77,7 @@ import {
   type SavedPrescriptionRecord,
 } from '../utils/prescriptionArchive';
 import { saveDiagnosticFlowUpdate } from '../lib/diagnosticFlowCache';
+import { saveSymptomDiagnosisMemory } from '../lib/symptomMemory';
 
 export interface MedicosInitialPatient {
   name?: string;
@@ -288,6 +289,36 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
   const savedMedicsDraft = useMemo(
     () => {
       if (isCheckupMode) {
+        const draftKey = bookingId ? `avz_consult_draft_${bookingId}` : '';
+        if (!initialSnapshot && draftKey) {
+          try {
+            const rawDraft = localStorage.getItem(draftKey);
+            if (rawDraft) {
+              const parsed = JSON.parse(rawDraft) as Record<string, any>;
+              const maxAgeMs = 14 * 24 * 60 * 60 * 1000;
+              if (parsed && typeof parsed.savedAt === 'number' && Date.now() - parsed.savedAt < maxAgeMs) {
+                return {
+                  patientName: parsed.patientName ?? initialPatient?.name ?? '',
+                  patientAddress: parsed.patientAddress ?? initialPatient?.address ?? '',
+                  patientContact: parsed.patientContact ?? initialPatient?.contact ?? '',
+                  patientAge: parsed.patientAge ?? initialPatient?.age ?? '',
+                  patientGender: parsed.patientGender ?? initialPatient?.gender ?? 'Female',
+                  patientPrakriti: parsed.patientPrakriti ?? '',
+                  patientAgni: parsed.patientAgni ?? '',
+                  patientKostha: parsed.patientKostha ?? '',
+                  selectedPresetId: parsed.selectedPresetId ?? '',
+                  diseaseInput: parsed.diseaseInput ?? '',
+                  symptomsInput: parsed.symptomsInput ?? initialPatient?.symptoms ?? '',
+                  durationInput: parsed.durationInput ?? initialPatient?.duration ?? '',
+                  notesInput: parsed.notesInput ?? initialPatient?.notes ?? '',
+                  __restoredConsultDraft: parsed,
+                };
+              }
+            }
+          } catch {
+            // ignore corrupted draft
+          }
+        }
         const detected = initialSnapshot
           ? { presetId: '', diseaseName: initialSnapshot.diseaseInput || '' }
           : detectPresetAndDiseaseFromPatient(initialPatient?.symptoms);
@@ -405,6 +436,19 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
     durationInput,
     notesInput,
   ]);
+
+  const consultDraftStorageKey = isCheckupMode && bookingId ? `avz_consult_draft_${bookingId}` : '';
+  const restoredConsultDraft = savedMedicsDraft.__restoredConsultDraft as Record<string, any> | undefined;
+  const [consultDraftRestored, setConsultDraftRestored] = useState<boolean>(Boolean(restoredConsultDraft));
+  const clearConsultDraft = () => {
+    if (!consultDraftStorageKey) return;
+    try {
+      localStorage.removeItem(consultDraftStorageKey);
+    } catch {
+      // ignore
+    }
+    setConsultDraftRestored(false);
+  };
 
   const [isSearchingMedics, setIsSearchingMedics] = useState(false);
   const [medicsResult, setMedicsResult] = useState<MedicalAnalysisResult | null>(() => {
@@ -722,13 +766,162 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
       }
     }
 
-    // Trigger live AI suspected diagnosis automatically when opening a patient consultation
-    // so the Suspected Diagnosis field is pre-filled from the patient's chief complaint & history.
-    if (isCheckupMode && !initialSnapshot && (initialPatient?.symptoms || '').trim()) {
+    if (restoredConsultDraft) {
+      if (restoredConsultDraft.pathyMode) setPathyMode(restoredConsultDraft.pathyMode);
+      if (restoredConsultDraft.questionnaireLanguage) {
+        setQuestionnaireLanguage(restoredConsultDraft.questionnaireLanguage);
+      }
+      if (restoredConsultDraft.selectedAcharya) setSelectedAcharya(restoredConsultDraft.selectedAcharya);
+      if (Array.isArray(restoredConsultDraft.interviewHistory)) {
+        setInterviewHistory(restoredConsultDraft.interviewHistory);
+      }
+      if (Array.isArray(restoredConsultDraft.askedQuestionTrail)) {
+        setAskedQuestionTrail(restoredConsultDraft.askedQuestionTrail);
+      }
+      if (restoredConsultDraft.selectedOptionsMap) {
+        setSelectedOptionsMap(restoredConsultDraft.selectedOptionsMap);
+      }
+      if (restoredConsultDraft.customAnswerMap) {
+        setCustomAnswerMap(restoredConsultDraft.customAnswerMap);
+      }
+      if (typeof restoredConsultDraft.additionalPrashnaNote === 'string') {
+        setAdditionalPrashnaNote(restoredConsultDraft.additionalPrashnaNote);
+      }
+      if (restoredConsultDraft.prashnaAnswers) {
+        setPrashnaAnswers(restoredConsultDraft.prashnaAnswers);
+      }
+      if (restoredConsultDraft.autoDiagnosisInfo) {
+        setAutoDiagnosisInfo(restoredConsultDraft.autoDiagnosisInfo);
+      }
+      if (restoredConsultDraft.confirmedMedicines) {
+        setConfirmedMedicines(restoredConsultDraft.confirmedMedicines);
+      }
+      if (restoredConsultDraft.confirmedShodhana) {
+        setConfirmedShodhana(restoredConsultDraft.confirmedShodhana);
+      }
+      if (restoredConsultDraft.confirmedInvestigations) {
+        setConfirmedInvestigations(restoredConsultDraft.confirmedInvestigations);
+      }
+      if (restoredConsultDraft.confirmedModernMedicines) {
+        setConfirmedModernMedicines(restoredConsultDraft.confirmedModernMedicines);
+      }
+      if (restoredConsultDraft.workingHypothesis) {
+        setWorkingHypothesis(restoredConsultDraft.workingHypothesis);
+      }
+      if (typeof restoredConsultDraft.confidencePercent === 'number') {
+        setConfidencePercent(restoredConsultDraft.confidencePercent);
+      }
+      if (restoredConsultDraft.hasTriggeredDiagnosis) {
+        setHasTriggeredDiagnosis(true);
+      }
+      if (
+        restoredConsultDraft.workspaceStep === 'intake' ||
+        restoredConsultDraft.workspaceStep === 'questionnaire' ||
+        restoredConsultDraft.workspaceStep === 'diagnosis'
+      ) {
+        setWorkspaceStep(restoredConsultDraft.workspaceStep);
+      }
+      if (restoredConsultDraft.diseaseInput) {
+        doctorEditedDiseaseRef.current = true;
+      }
+      return;
+    }
+
+    // Trigger live AI suspected diagnosis automatically in the background when opening a patient
+    // consultation, only if the doctor does not already have an entered diagnosis.
+    if (
+      isCheckupMode &&
+      !diseaseInput.trim() &&
+      !doctorEditedDiseaseRef.current &&
+      (initialPatient?.symptoms || '').trim()
+    ) {
       void runAutoSuggestDiagnosis(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Debounced auto-save for doctor's live consultation draft (survives sudden tab close)
+  useEffect(() => {
+    if (!consultDraftStorageKey || initialSnapshot) return;
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(
+          consultDraftStorageKey,
+          JSON.stringify({
+            savedAt: Date.now(),
+            patientName,
+            patientAddress,
+            patientContact,
+            patientAge,
+            patientGender,
+            patientPrakriti,
+            patientAgni,
+            patientKostha,
+            selectedPresetId,
+            diseaseInput,
+            symptomsInput,
+            durationInput,
+            notesInput,
+            pathyMode,
+            questionnaireLanguage,
+            workspaceStep,
+            hasTriggeredDiagnosis,
+            selectedAcharya,
+            interviewHistory: interviewHistory.slice(0, 20),
+            askedQuestionTrail: askedQuestionTrail.slice(0, 15),
+            selectedOptionsMap,
+            customAnswerMap,
+            additionalPrashnaNote,
+            prashnaAnswers,
+            autoDiagnosisInfo,
+            confirmedMedicines,
+            confirmedShodhana,
+            confirmedInvestigations,
+            confirmedModernMedicines,
+            workingHypothesis,
+            confidencePercent,
+          })
+        );
+      } catch {
+        // ignore quota errors
+      }
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [
+    consultDraftStorageKey,
+    initialSnapshot,
+    patientName,
+    patientAddress,
+    patientContact,
+    patientAge,
+    patientGender,
+    patientPrakriti,
+    patientAgni,
+    patientKostha,
+    selectedPresetId,
+    diseaseInput,
+    symptomsInput,
+    durationInput,
+    notesInput,
+    pathyMode,
+    questionnaireLanguage,
+    workspaceStep,
+    hasTriggeredDiagnosis,
+    selectedAcharya,
+    interviewHistory,
+    askedQuestionTrail,
+    selectedOptionsMap,
+    customAnswerMap,
+    additionalPrashnaNote,
+    prashnaAnswers,
+    autoDiagnosisInfo,
+    confirmedMedicines,
+    confirmedShodhana,
+    confirmedInvestigations,
+    confirmedModernMedicines,
+    workingHypothesis,
+    confidencePercent,
+  ]);
 
   const runAutoSuggestDiagnosis = async (force = false) => {
     const rawSymptoms = (symptomsInput || initialPatient?.symptoms || '').trim();
@@ -741,6 +934,8 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
     setAutoDiagnoseError(null);
     try {
       const suggestion = await suggestSuspectedDiagnosis({
+        appointmentId: bookingId || undefined,
+        forceRefresh: force,
         symptoms: rawSymptoms,
         duration: (durationInput || initialPatient?.duration || '').trim() || undefined,
         notes: (notesInput || initialPatient?.notes || '').trim() || undefined,
@@ -1006,6 +1201,7 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
   }, [onResetSignal]);
 
   const handleClearAllFields = () => {
+    clearConsultDraft();
     setSelectedPresetId('');
     setDiseaseInput('');
     setSymptomsInput('');
@@ -1655,6 +1851,23 @@ export const RaviAssistantView: React.FC<MedicosAssistantViewProps> = ({
         });
       }
 
+      // Save doctor-confirmed symptom -> disease mapping into shared de-identified memory
+      if ((symptomsInput || initialPatient?.symptoms || '').trim() && baseConfirmed) {
+        void saveSymptomDiagnosisMemory({
+          symptoms: symptomsInput || initialPatient?.symptoms || '',
+          diseaseName: baseConfirmed,
+          ayurvedicName: res.diagnosisSubtype?.ayurvedicType || res.ayurvedicAnalysis.vyadhiVinischaya || undefined,
+          modernName: res.diagnosisSubtype?.modernType || res.modernMedicineAnalysis?.diagnosisDifferential?.[0] || undefined,
+          acuity: autoDiagnosisInfo?.acuity || 'Undetermined',
+          reasoning:
+            res.diagnosisSubtype?.reasoning ||
+            res.doctorVerificationSummary ||
+            autoDiagnosisInfo?.reasoning ||
+            undefined,
+          source: 'doctor',
+        });
+      }
+
       const shlokaSearchTerm =
         res.ayurvedicAnalysis.vyadhiVinischaya || diseaseInput.trim() || symptomsInput.trim();
       setAiShlokaQuery(shlokaSearchTerm);
@@ -1802,7 +2015,26 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
         onSaveToArchive={onSavePrescriptionToArchive ? handleSaveCurrentToArchive : undefined}
         onApproveAndSend={
           onApprovePrescription && actionPayload
-            ? () => onApprovePrescription(actionPayload)
+            ? async () => {
+                const confirmedDiag = (diseaseInput || medicsResult.ayurvedicAnalysis.vyadhiVinischaya || '').trim();
+                const confirmedSx = (symptomsInput || initialPatient?.symptoms || '').trim();
+                if (confirmedDiag && confirmedSx) {
+                  void saveSymptomDiagnosisMemory({
+                    symptoms: confirmedSx,
+                    diseaseName: confirmedDiag,
+                    ayurvedicName: medicsResult.ayurvedicAnalysis.vyadhiVinischaya || undefined,
+                    modernName: medicsResult.modernMedicineAnalysis?.diagnosisDifferential?.[0] || undefined,
+                    acuity: autoDiagnosisInfo?.acuity || 'Undetermined',
+                    reasoning:
+                      medicsResult.diagnosisSubtype?.reasoning ||
+                      autoDiagnosisInfo?.reasoning ||
+                      undefined,
+                    source: 'doctor',
+                  });
+                }
+                await onApprovePrescription(actionPayload);
+                clearConsultDraft();
+              }
             : undefined
         }
         approveBusy={approveBusy}
@@ -2393,6 +2625,19 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
             </button>
           </div>
 
+          {consultDraftRestored && (
+            <div className="px-3.5 py-2 rounded-xl bg-[#E3EFEA]/75 border border-[#1B6650]/25 text-[11.5px] text-[#0D3B2E] flex flex-wrap items-center justify-between gap-2">
+              <span>Restored your unsaved consultation draft from where you left off.</span>
+              <button
+                type="button"
+                onClick={handleClearAllFields}
+                className="font-semibold text-[#1B6650] underline cursor-pointer shrink-0"
+              >
+                Discard draft
+              </button>
+            </div>
+          )}
+
           {/* Complete Appointment & Patient Details Summary (shown inside Medicos Area in Checkup Mode) */}
           {isCheckupMode && initialPatient && (
             <div className="p-3.5 sm:p-4 rounded-xl bg-[#FAF6EE] border border-[#C49A3B]/45 space-y-2.5 text-xs">
@@ -2709,6 +2954,11 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                       <span className="text-[10px] text-[#4A645B]">
                         ({autoDiagnosisInfo.confidencePercent}%)
                       </span>
+                      {(autoDiagnosisInfo.providerUsed || autoDiagnosisInfo.fromCache) && (
+                        <span className="text-[9.5px] font-semibold uppercase tracking-wide text-[#5A736A]">
+                          · {autoDiagnosisInfo.fromCache ? 'Cached' : autoDiagnosisInfo.providerUsed}
+                        </span>
+                      )}
                     </div>
                     {autoDiagnosisInfo.reasoning && (
                       <p className="text-[10.5px] text-[#355248] leading-snug">
@@ -2728,13 +2978,17 @@ ${doctorInfo?.name || 'Dr. Ravi Shankar Kumar, BAMS (U.A.U, U.K)'}`;
                 </div>
               )}
               {autoDiagnoseError && !isAutoDiagnosing && (
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-[10.5px] text-amber-900">
-                  <span>AI auto-diagnosis unavailable: {autoDiagnoseError}</span>
+                <div className="flex items-center justify-between gap-2 rounded-lg bg-[#FAF6EE] border border-[#E4D9BE] px-2.5 py-1.5 text-[10.5px] text-[#4A645B]">
+                  <span>
+                    {/timed?\s*out/i.test(autoDiagnoseError)
+                      ? 'AI is still taking longer than expected. You can keep working or retry.'
+                      : `AI auto-diagnosis unavailable: ${autoDiagnoseError}`}
+                  </span>
                   {(symptomsInput || initialPatient?.symptoms || '').trim() && (
                     <button
                       type="button"
                       onClick={() => void runAutoSuggestDiagnosis(true)}
-                      className="shrink-0 font-bold underline cursor-pointer"
+                      className="shrink-0 font-bold text-[#1B6650] underline cursor-pointer"
                     >
                       Retry
                     </button>

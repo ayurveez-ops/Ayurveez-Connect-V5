@@ -19,7 +19,10 @@ import {
   Leaf,
   Edit3,
   Palette,
+  Sparkles,
+  Brain,
 } from 'lucide-react';
+import { AdminDiagnosticMemoryPanel } from './AdminDiagnosticMemoryPanel';
 import { useAuth } from '../contexts/AuthContext';
 import { useSiteConfig } from '../contexts/SiteConfigContext';
 import {
@@ -32,6 +35,7 @@ import {
 } from '../lib/firestoreService';
 import {
   ADMIN_PAGE_OPTIONS,
+  AI_PROVIDER_OPTIONS,
   AYURVEEZ_PAY_CONFIG,
   AYURVEEZ_PAYMENT_DETAILS,
   AYURVEEZ_SUPPORT_WHATSAPP,
@@ -41,11 +45,16 @@ import {
   type AdminPageKey,
   type AdminStaffRecord,
   type AdminStaffRole,
+  type AiProviderId,
   type PlatformSettings,
   type SocialLinkItem,
   type SocialPlatform,
   type WebsiteThemeId,
 } from '../lib/types';
+import {
+  fetchAiProvidersStatus,
+  type AiProviderStatusItem,
+} from '../services/geminiMedical';
 
 type SettingsTopicId =
   | 'identity'
@@ -55,6 +64,8 @@ type SettingsTopicId =
   | 'contact'
   | 'social'
   | 'payment'
+  | 'ai'
+  | 'memory'
   | 'staff';
 
 const TOPICS: Array<{
@@ -104,6 +115,18 @@ const TOPICS: Array<{
     label: 'Payment & Bank',
     desc: 'Fee %, UPI & bank account',
     icon: <CreditCard className="w-4 h-4" />,
+  },
+  {
+    id: 'ai',
+    label: 'AI Engine & Fallback',
+    desc: 'Gemini default & multi-AI toggle',
+    icon: <Sparkles className="w-4 h-4" />,
+  },
+  {
+    id: 'memory',
+    label: 'Diagnostic Memory',
+    desc: 'Review & export AI learnings',
+    icon: <Brain className="w-4 h-4" />,
   },
   {
     id: 'staff',
@@ -238,6 +261,9 @@ export const AdminSettingsPanel: React.FC<AdminSettingsPanelProps> = ({ onSaved 
     accountNumber: string;
     ifscCode: string;
     gatewayBaseUrl: string;
+    aiMultiProviderEnabled: boolean;
+    aiPrimaryProvider: AiProviderId;
+    aiEnabledProviders: AiProviderId[];
   }>({
     websiteName: AYURVEEZ_PAY_CONFIG.businessName,
     websiteTitle: 'Ayurveez Connect — Ayurvedic care, from home.',
@@ -268,7 +294,15 @@ export const AdminSettingsPanel: React.FC<AdminSettingsPanelProps> = ({ onSaved 
     accountNumber: AYURVEEZ_PAYMENT_DETAILS.accountNumber,
     ifscCode: AYURVEEZ_PAYMENT_DETAILS.ifscCode,
     gatewayBaseUrl: AYURVEEZ_PAY_CONFIG.baseUrl,
+    aiMultiProviderEnabled: false,
+    aiPrimaryProvider: 'gemini',
+    aiEnabledProviders: ['gemini'],
   });
+
+  // Safe read-only server AI env status (booleans only — never contains API keys)
+  const [aiStatusList, setAiStatusList] = useState<AiProviderStatusItem[]>([]);
+  const [aiStatusLoading, setAiStatusLoading] = useState(false);
+  const [aiStatusErr, setAiStatusErr] = useState<string | null>(null);
 
   // Staff RBAC State
   const [staffList, setStaffList] = useState<AdminStaffRecord[]>([]);
@@ -332,6 +366,12 @@ export const AdminSettingsPanel: React.FC<AdminSettingsPanelProps> = ({ onSaved 
           accountNumber: s.accountNumber || AYURVEEZ_PAYMENT_DETAILS.accountNumber,
           ifscCode: s.ifscCode || AYURVEEZ_PAYMENT_DETAILS.ifscCode,
           gatewayBaseUrl: s.gatewayBaseUrl || AYURVEEZ_PAY_CONFIG.baseUrl,
+          aiMultiProviderEnabled: s.aiMultiProviderEnabled === true,
+          aiPrimaryProvider: s.aiPrimaryProvider || 'gemini',
+          aiEnabledProviders:
+            Array.isArray(s.aiEnabledProviders) && s.aiEnabledProviders.length > 0
+              ? s.aiEnabledProviders
+              : ['gemini'],
         });
       } catch {
         if (active) setError('Could not load settings right now.');
@@ -344,6 +384,25 @@ export const AdminSettingsPanel: React.FC<AdminSettingsPanelProps> = ({ onSaved 
       active = false;
     };
   }, []);
+
+  const loadAiStatus = async () => {
+    setAiStatusLoading(true);
+    setAiStatusErr(null);
+    try {
+      const res = await fetchAiProvidersStatus();
+      setAiStatusList(res.providers);
+    } catch (err) {
+      setAiStatusErr(err instanceof Error ? err.message : 'Could not check server AI key status.');
+    } finally {
+      setAiStatusLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTopic === 'ai') {
+      void loadAiStatus();
+    }
+  }, [activeTopic]);
 
   const loadStaff = async () => {
     setStaffLoading(true);
@@ -455,6 +514,11 @@ export const AdminSettingsPanel: React.FC<AdminSettingsPanelProps> = ({ onSaved 
         accountNumber: form.accountNumber.trim(),
         ifscCode: form.ifscCode.trim().toUpperCase(),
         gatewayBaseUrl: form.gatewayBaseUrl.trim() || AYURVEEZ_PAY_CONFIG.baseUrl,
+        aiMultiProviderEnabled: form.aiMultiProviderEnabled,
+        aiPrimaryProvider: form.aiPrimaryProvider,
+        aiEnabledProviders: form.aiEnabledProviders.includes('gemini')
+          ? form.aiEnabledProviders
+          : ['gemini', ...form.aiEnabledProviders],
       };
 
       await adminUpdatePlatformSettings(
@@ -624,7 +688,9 @@ export const AdminSettingsPanel: React.FC<AdminSettingsPanelProps> = ({ onSaved 
 
         {/* Right Active Topic Panel */}
         <section className="md:col-span-8 lg:col-span-9 rounded-2xl bg-[#FDFBF6] border border-[#E4D9BE] overflow-hidden">
-          {activeTopic !== 'staff' ? (
+          {activeTopic === 'memory' ? (
+            <AdminDiagnosticMemoryPanel />
+          ) : activeTopic !== 'staff' ? (
             <form onSubmit={(e) => void handleSaveSettings(e)} className="divide-y divide-[#E4D9BE]">
               {/* Panel Header */}
               <div className="px-5 sm:px-6 py-4 bg-[#FAF6EE] flex flex-wrap items-center justify-between gap-3">
@@ -1335,6 +1401,229 @@ export const AdminSettingsPanel: React.FC<AdminSettingsPanelProps> = ({ onSaved 
                         }
                         className={`${inputCls} font-mono`}
                       />
+                    </div>
+                  </div>
+                )}
+
+                {activeTopic === 'ai' && (
+                  <div className="space-y-5">
+                    <div className="p-4 rounded-2xl bg-white border border-[#E4D9BE] flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="text-sm font-bold text-[#0D3B2E]">
+                          Enable Multi-AI Fallback for Doctors
+                        </div>
+                        <p className="text-xs text-[#4A645B] max-w-xl">
+                          When <strong>OFF</strong>, doctors strictly use <strong>Google Gemini</strong> only. Turn <strong>ON</strong> to allow backup AI providers when Gemini is busy, rate-limited, or times out.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={form.aiMultiProviderEnabled}
+                        onClick={() =>
+                          setForm((p) => ({
+                            ...p,
+                            aiMultiProviderEnabled: !p.aiMultiProviderEnabled,
+                            aiPrimaryProvider: p.aiMultiProviderEnabled
+                              ? 'gemini'
+                              : p.aiPrimaryProvider,
+                          }))
+                        }
+                        className={`relative inline-flex h-7 w-12 items-center rounded-full transition-colors cursor-pointer shrink-0 ${
+                          form.aiMultiProviderEnabled ? 'bg-[#1B6650]' : 'bg-stone-300'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                            form.aiMultiProviderEnabled ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {form.aiMultiProviderEnabled && (
+                      <div className="p-4 rounded-2xl bg-white border border-[#E4D9BE] space-y-4">
+                        <div>
+                          <label className={labelCls}>Primary (First Choice) AI Engine</label>
+                          <select
+                            value={form.aiPrimaryProvider}
+                            onChange={(e) => {
+                              const nextPrimary = e.target.value as AiProviderId;
+                              setForm((p) => ({
+                                ...p,
+                                aiPrimaryProvider: nextPrimary,
+                                aiEnabledProviders: p.aiEnabledProviders.includes(nextPrimary)
+                                  ? p.aiEnabledProviders
+                                  : [...p.aiEnabledProviders, nextPrimary],
+                              }));
+                            }}
+                            className={inputCls}
+                          >
+                            {AI_PROVIDER_OPTIONS.map((opt) => {
+                              const st = aiStatusList.find((x) => x.id === opt.id);
+                              return (
+                                <option key={opt.id} value={opt.id}>
+                                  {opt.label} {opt.freeTier ? '(Free tier available)' : '(Paid API)'}{' '}
+                                  {st ? (st.configured ? '— Ready' : '— Env key not set') : ''}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </div>
+
+                        <div className="space-y-2">
+                          <label className={labelCls}>Allowed Backup AI Providers</label>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            {AI_PROVIDER_OPTIONS.map((opt) => {
+                              const st = aiStatusList.find((x) => x.id === opt.id);
+                              const isGemini = opt.id === 'gemini';
+                              const checked = isGemini || form.aiEnabledProviders.includes(opt.id);
+                              return (
+                                <label
+                                  key={opt.id}
+                                  className={`flex items-start gap-2.5 p-3 rounded-xl border text-xs cursor-pointer transition-colors ${
+                                    checked
+                                      ? 'bg-[#E3EFEA]/60 border-[#1B6650]/40'
+                                      : 'bg-[#FAF6EE] border-[#E4D9BE]'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    disabled={isGemini}
+                                    checked={checked}
+                                    onChange={() => {
+                                      setForm((p) => {
+                                        const exists = p.aiEnabledProviders.includes(opt.id);
+                                        const nextList = exists
+                                          ? p.aiEnabledProviders.filter((x) => x !== opt.id)
+                                          : [...p.aiEnabledProviders, opt.id];
+                                        return {
+                                          ...p,
+                                          aiEnabledProviders: nextList.includes('gemini')
+                                            ? nextList
+                                            : ['gemini', ...nextList],
+                                          aiPrimaryProvider:
+                                            exists && p.aiPrimaryProvider === opt.id
+                                              ? 'gemini'
+                                              : p.aiPrimaryProvider,
+                                        };
+                                      });
+                                    }}
+                                    className="mt-0.5 accent-[#0D3B2E]"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-[#0D3B2E] flex flex-wrap items-center gap-1.5">
+                                      <span>{opt.label}</span>
+                                      {opt.freeTier && (
+                                        <span className="text-[9.5px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                                          Free Tier
+                                        </span>
+                                      )}
+                                      {isGemini && (
+                                        <span className="text-[9.5px] font-bold uppercase px-1.5 py-0.5 rounded bg-[#0D3B2E] text-[#FAF6EE]">
+                                          Default
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-[11px] text-[#5A736A] mt-0.5">{opt.note}</p>
+                                    {st && (
+                                      <p
+                                        className={`text-[10.5px] font-semibold mt-1 ${
+                                          st.configured ? 'text-[#1B6650]' : 'text-amber-800'
+                                        }`}
+                                      >
+                                        {st.configured
+                                          ? `Server key configured (${st.envVar})`
+                                          : `Not set yet on server (${st.envVar})`}
+                                      </p>
+                                    )}
+                                  </div>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="p-4 rounded-2xl bg-[#FAF6EE] border border-[#E4D9BE] space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-bold uppercase tracking-wider text-[#355248]">
+                            Server API Key Status (Read-Only)
+                          </div>
+                          <p className="text-[11px] text-[#5A736A]">
+                            For security, API keys are stored only as server environment secrets — never inside the browser or database.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void loadAiStatus()}
+                          disabled={aiStatusLoading}
+                          className="px-3 py-1.5 rounded-lg border border-[#E4D9BE] bg-white text-xs font-semibold text-[#0D3B2E] cursor-pointer hover:bg-[#E3EFEA] disabled:opacity-50"
+                        >
+                          {aiStatusLoading ? 'Checking...' : 'Refresh Status'}
+                        </button>
+                      </div>
+
+                      {aiStatusErr && (
+                        <div className="text-xs text-rose-800 bg-rose-50 border border-rose-200 rounded-lg p-2.5">
+                          {aiStatusErr}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {(aiStatusList.length > 0
+                          ? aiStatusList
+                          : AI_PROVIDER_OPTIONS.map((o) => ({
+                              ...o,
+                              configured: false,
+                              model: '',
+                            }))
+                        ).map((item) => (
+                          <div
+                            key={item.id}
+                            className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-[#E4D9BE] text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-semibold text-[#0D3B2E] truncate">
+                                {item.label}
+                              </div>
+                              <div className="font-mono text-[10px] text-[#5A736A]">
+                                {item.envVar}
+                              </div>
+                            </div>
+                            <span
+                              className={`shrink-0 px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                                item.configured
+                                  ? 'bg-[#E3EFEA] text-[#1B6650]'
+                                  : 'bg-stone-100 text-stone-600'
+                              }`}
+                            >
+                              {item.configured ? 'Configured' : 'Not set'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                      <p className="text-[11px] text-[#4A645B] leading-relaxed">
+                        To add a backup key, open your hosting / AI Studio environment secrets and add{' '}
+                        <code className="font-mono bg-white px-1 py-0.5 rounded border border-[#E4D9BE]">
+                          GROQ_API_KEY
+                        </code>{' '}
+                        (free tier, fastest),{' '}
+                        <code className="font-mono bg-white px-1 py-0.5 rounded border border-[#E4D9BE]">
+                          OPENROUTER_API_KEY
+                        </code>{' '}
+                        (free models),{' '}
+                        <code className="font-mono bg-white px-1 py-0.5 rounded border border-[#E4D9BE]">
+                          ANTHROPIC_API_KEY
+                        </code>
+                        , or{' '}
+                        <code className="font-mono bg-white px-1 py-0.5 rounded border border-[#E4D9BE]">
+                          OPENAI_API_KEY
+                        </code>
+                        . Click <strong>Save Changes</strong> after adjusting your toggle.
+                      </p>
                     </div>
                   </div>
                 )}

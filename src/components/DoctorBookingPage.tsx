@@ -260,6 +260,36 @@ function getDraftStorageKey(slug: string): string {
   return `avz_pending_checkout_${slug}`;
 }
 
+function getFormDraftStorageKey(slug: string): string {
+  return `avz_booking_form_draft_${slug}`;
+}
+
+interface BookingFormDraft {
+  savedAt: number;
+  selectedDate: string;
+  selectedSlot: string;
+  consultationMode: ConsultationMode;
+  onlineCallType?: OnlineCallType;
+  selectedClinicIdx: number;
+  patientName: string;
+  patientEmail: string;
+  whatsappNumber: string;
+  patientAge: string;
+  heightUnit: 'cm' | 'ft';
+  patientHeightCm: string;
+  patientHeightFt: string;
+  patientHeightIn: string;
+  patientWeightKg: string;
+  patientGender: 'Female' | 'Male' | 'Other';
+  visitType?: 'new' | 'follow_up';
+  symptomDuration?: string;
+  symptoms: string;
+  medicalHistory: string;
+  driveRecordsUrl?: string;
+  consentGiven: boolean;
+  messageConsent: boolean;
+}
+
 function formatBookingError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err || '');
   const trimmed = raw.trim();
@@ -376,6 +406,16 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
   const restoredSlotRef = useRef<string | null>(null);
   const restoredDraftRef = useRef(false);
   const paymentErrorRef = useRef<HTMLDivElement | null>(null);
+  const [formDraftRestored, setFormDraftRestored] = useState(false);
+
+  const clearFormDraft = () => {
+    try {
+      window.localStorage.removeItem(getFormDraftStorageKey(slug));
+    } catch {
+      // Ignore storage failures
+    }
+    setFormDraftRestored(false);
+  };
 
   const saveCheckoutDraft = () => {
     if (!paymentQuote) return;
@@ -500,10 +540,152 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
       if (typeof draft.messageConsent === 'boolean') setMessageConsent(draft.messageConsent);
       setPaymentQuote(draft.paymentQuote);
       setStep('payment');
+      return;
+    } catch {
+      // Ignore malformed checkout draft
+    }
+
+    // Otherwise restore patient's half-filled booking form from localStorage (survives tab close)
+    try {
+      const rawForm = window.localStorage.getItem(getFormDraftStorageKey(slug));
+      if (!rawForm) return;
+      const fd = JSON.parse(rawForm) as Partial<BookingFormDraft>;
+      const maxAgeMs = 14 * 24 * 60 * 60 * 1000;
+      if (!fd || typeof fd.savedAt !== 'number' || Date.now() - fd.savedAt > maxAgeMs) {
+        clearFormDraft();
+        return;
+      }
+      const hasMeaningfulData = Boolean(
+        fd.symptoms?.trim() ||
+        fd.medicalHistory?.trim() ||
+        fd.symptomDuration?.trim() ||
+        fd.whatsappNumber?.trim() ||
+        fd.patientAge?.trim() ||
+        fd.patientWeightKg?.trim() ||
+        fd.selectedSlot
+      );
+      if (!hasMeaningfulData) return;
+
+      const todayIso = getTodayIso();
+      if (fd.selectedDate && fd.selectedDate >= todayIso && !isDoctorDateUnavailable(doctor, fd.selectedDate)) {
+        initializedDefaultDateRef.current = true;
+        setSelectedDate(fd.selectedDate);
+        if (fd.selectedSlot) {
+          restoredSlotRef.current = fd.selectedSlot;
+          setSelectedSlot(fd.selectedSlot);
+        }
+      }
+      if (
+        fd.consultationMode === 'clinic' ||
+        fd.consultationMode === 'online' ||
+        fd.consultationMode === 'panchkarma'
+      ) {
+        setConsultationMode(fd.consultationMode);
+      }
+      if (fd.onlineCallType === 'video' || fd.onlineCallType === 'phone') {
+        setOnlineCallType(fd.onlineCallType);
+      }
+      if (typeof fd.selectedClinicIdx === 'number') setSelectedClinicIdx(fd.selectedClinicIdx);
+      if (fd.patientName) setPatientName(fd.patientName);
+      if (fd.patientEmail) setPatientEmail(fd.patientEmail);
+      if (fd.whatsappNumber) setWhatsappNumber(fd.whatsappNumber);
+      if (fd.patientAge) setPatientAge(fd.patientAge);
+      if (fd.heightUnit === 'cm' || fd.heightUnit === 'ft') setHeightUnit(fd.heightUnit);
+      if (fd.patientHeightCm) setPatientHeightCm(fd.patientHeightCm);
+      if (fd.patientHeightFt) setPatientHeightFt(fd.patientHeightFt);
+      if (fd.patientHeightIn) setPatientHeightIn(fd.patientHeightIn);
+      if (fd.patientWeightKg) setPatientWeightKg(fd.patientWeightKg);
+      if (fd.patientGender) setPatientGender(fd.patientGender);
+      if (fd.visitType === 'new' || fd.visitType === 'follow_up') setVisitType(fd.visitType);
+      if (fd.symptomDuration) setSymptomDuration(fd.symptomDuration);
+      if (fd.symptoms) setSymptoms(fd.symptoms);
+      if (fd.medicalHistory) setMedicalHistory(fd.medicalHistory);
+      if (fd.driveRecordsUrl) setDriveRecordsUrl(fd.driveRecordsUrl);
+      if (typeof fd.consentGiven === 'boolean') setConsentGiven(fd.consentGiven);
+      if (typeof fd.messageConsent === 'boolean') setMessageConsent(fd.messageConsent);
+      setFormDraftRestored(true);
     } catch {
       // Ignore malformed draft
     }
   }, [doctor, slug]);
+
+  // Debounced auto-save of the patient's in-progress booking form into localStorage
+  useEffect(() => {
+    if (!doctor || step !== 'form' || submittedApt || followUpSuccessApt) return;
+    if (!restoredDraftRef.current) return;
+    const hasMeaningfulData = Boolean(
+      symptoms.trim() ||
+      medicalHistory.trim() ||
+      symptomDuration.trim() ||
+      whatsappNumber.trim() ||
+      patientAge.trim() ||
+      patientWeightKg.trim() ||
+      selectedSlot
+    );
+    if (!hasMeaningfulData) return;
+
+    const timer = window.setTimeout(() => {
+      try {
+        const draft: BookingFormDraft = {
+          savedAt: Date.now(),
+          selectedDate,
+          selectedSlot,
+          consultationMode,
+          onlineCallType,
+          selectedClinicIdx,
+          patientName,
+          patientEmail,
+          whatsappNumber,
+          patientAge,
+          heightUnit,
+          patientHeightCm,
+          patientHeightFt,
+          patientHeightIn,
+          patientWeightKg,
+          patientGender,
+          visitType,
+          symptomDuration,
+          symptoms,
+          medicalHistory,
+          driveRecordsUrl,
+          consentGiven,
+          messageConsent,
+        };
+        window.localStorage.setItem(getFormDraftStorageKey(slug), JSON.stringify(draft));
+      } catch {
+        // Ignore quota/privacy errors
+      }
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [
+    doctor,
+    slug,
+    step,
+    submittedApt,
+    followUpSuccessApt,
+    selectedDate,
+    selectedSlot,
+    consultationMode,
+    onlineCallType,
+    selectedClinicIdx,
+    patientName,
+    patientEmail,
+    whatsappNumber,
+    patientAge,
+    heightUnit,
+    patientHeightCm,
+    patientHeightFt,
+    patientHeightIn,
+    patientWeightKg,
+    patientGender,
+    visitType,
+    symptomDuration,
+    symptoms,
+    medicalHistory,
+    driveRecordsUrl,
+    consentGiven,
+    messageConsent,
+  ]);
 
   useEffect(() => {
     if (!doctor) return;
@@ -861,6 +1043,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
           slot: selectedSlot,
         });
         clearCheckoutDraft();
+        clearFormDraft();
         setFollowUpSuccessApt(bookedApt);
         window.scrollTo({ top: 0, behavior: 'smooth' });
       } catch (err) {
@@ -961,6 +1144,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
       });
 
       clearCheckoutDraft();
+      clearFormDraft();
 
       const returnUrl =
         typeof window !== 'undefined'
@@ -1552,6 +1736,32 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
               Step 1 of 2
             </span>
           </div>
+
+          {formDraftRestored && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-[#E3EFEA]/70 border border-[#1B6650]/25 text-xs text-[#0D3B2E] flex flex-wrap items-center justify-between gap-2">
+              <span>We restored your unfinished booking details from where you left off.</span>
+              <button
+                type="button"
+                onClick={() => {
+                  clearFormDraft();
+                  setSelectedSlot('');
+                  setSymptomDuration('');
+                  setSymptoms('');
+                  setMedicalHistory('');
+                  setDriveRecordsUrl('');
+                  setPatientHeightCm('');
+                  setPatientHeightFt('');
+                  setPatientHeightIn('');
+                  setPatientWeightKg('');
+                  setConsentGiven(false);
+                  setMessageConsent(false);
+                }}
+                className="font-semibold text-[#1B6650] underline cursor-pointer shrink-0"
+              >
+                Start fresh
+              </button>
+            </div>
+          )}
 
           {error && (
             <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-800 flex items-center gap-2">

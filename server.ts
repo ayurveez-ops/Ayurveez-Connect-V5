@@ -17,6 +17,7 @@ import {
   handleYoupiWebhook,
 } from './server/lib/handlers.ts';
 import {
+  handleAiProvidersStatus,
   handleGeminiAnalyzeImage,
   handleGeminiDiagnosticInterview,
   handleGeminiMedical,
@@ -73,6 +74,7 @@ async function startServer() {
   app.post('/api/send-welcome-email', mount(handleSendWelcomeEmail));
   app.post('/api/send-prescription-email', mount(handleSendPrescriptionEmail));
   app.post('/api/ai-suggest', mount(handleAiSuggest));
+  app.get('/api/ai/status', mount(handleAiProvidersStatus));
   app.post('/api/gemini/medical', mount(handleGeminiMedical));
   app.post('/api/gemini/shloka-search', mount(handleGeminiShlokaSearch));
   app.post('/api/gemini/diagnostic-interview', mount(handleGeminiDiagnosticInterview));

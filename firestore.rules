@@ -463,6 +463,7 @@ service cloud.firestore {
           'heroDescription', 'heroImageUrl', 'aboutEyebrow', 'aboutTitle',
           'aboutParagraph1', 'aboutParagraph2', 'contactPhone', 'contactAddress',
           'contactHours', 'footerTagline', 'socialLinks',
+          'aiMultiProviderEnabled', 'aiPrimaryProvider', 'aiEnabledProviders',
           'updatedBy', 'updatedAt'
         ]) &&
         data.platformFeePct is number && data.platformFeePct >= 0 && data.platformFeePct <= 50 &&
@@ -499,6 +500,14 @@ service cloud.firestore {
           data.socialLinks is list &&
           data.socialLinks.size() <= 10 &&
           (data.socialLinks.size() == 0 || data.socialLinks[0] is map)
+        )) &&
+        (!('aiMultiProviderEnabled' in data) || data.aiMultiProviderEnabled is bool) &&
+        (!('aiPrimaryProvider' in data) || data.aiPrimaryProvider in ['gemini', 'groq', 'openrouter', 'anthropic', 'openai']) &&
+        (!('aiEnabledProviders' in data) || (
+          data.aiEnabledProviders is list &&
+          data.aiEnabledProviders.size() >= 1 &&
+          data.aiEnabledProviders.size() <= 5 &&
+          data.aiEnabledProviders[0] is string
         )) &&
         isOptString(data, 'updatedBy', 200) &&
         data.updatedAt is timestamp;
@@ -1849,6 +1858,73 @@ service cloud.firestore {
         incoming().pathyMode == existing().pathyMode &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection: /symptom_diagnosis_memory/{memoryId}
+    // De-identified symptom-keyword -> suspected/confirmed disease memory
+    // shared across approved doctors & reviewed/exported by admin.
+    // Strictly contains NO patient PII.
+    // -------------------------------------------------------------------------
+    function isValidSymptomDiagnosisMemory(data, memoryId) {
+      return data.keys().hasAll([
+          'memoryId', 'symptomSignature', 'symptomKeywords', 'symptomSummary',
+          'diseaseName', 'acuity', 'hitCount', 'verified', 'source',
+          'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'memoryId', 'symptomSignature', 'symptomKeywords', 'symptomSummary',
+          'diseaseName', 'ayurvedicName', 'modernName', 'acuity', 'reasoning',
+          'hitCount', 'verified', 'source', 'updatedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.memoryId is string && data.memoryId == memoryId &&
+        data.symptomSignature is string && data.symptomSignature.size() >= 1 && data.symptomSignature.size() <= 120 &&
+        data.symptomSignature.matches('^[a-z0-9_]+$') &&
+        data.symptomKeywords is list && data.symptomKeywords.size() >= 1 && data.symptomKeywords.size() <= 20 &&
+        data.symptomKeywords[0] is string &&
+        data.symptomSummary is string && data.symptomSummary.size() >= 2 && data.symptomSummary.size() <= 280 &&
+        data.diseaseName is string && data.diseaseName.size() >= 2 && data.diseaseName.size() <= 160 &&
+        isOptString(data, 'ayurvedicName', 160) &&
+        isOptString(data, 'modernName', 160) &&
+        data.acuity in ['Acute', 'Subacute', 'Chronic', 'Undetermined'] &&
+        isOptString(data, 'reasoning', 360) &&
+        data.hitCount is number && data.hitCount >= 0 && data.hitCount <= 1000000 &&
+        data.verified is bool &&
+        data.source in ['ai', 'doctor', 'admin', 'seed'] &&
+        data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /symptom_diagnosis_memory/{memoryId} {
+      allow get: if isSignedIn() && isValidId(memoryId) && (isApprovedDoctor(request.auth.uid) || isAdmin());
+      allow list: if isSignedIn() && (isApprovedDoctor(request.auth.uid) || isAdmin());
+
+      allow create: if isVerified() &&
+        isValidId(memoryId) &&
+        (isApprovedDoctor(request.auth.uid) || isAdmin()) &&
+        isValidSymptomDiagnosisMemory(incoming(), memoryId) &&
+        (incoming().verified == false || isAdmin()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerified() &&
+        isValidId(memoryId) &&
+        (isApprovedDoctor(request.auth.uid) || isAdmin()) &&
+        isValidSymptomDiagnosisMemory(incoming(), memoryId) &&
+        incoming().memoryId == existing().memoryId &&
+        incoming().symptomSignature == existing().symptomSignature &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || (
+          incoming().verified == existing().verified &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'symptomKeywords', 'symptomSummary', 'diseaseName', 'ayurvedicName',
+            'modernName', 'acuity', 'reasoning', 'hitCount', 'source', 'updatedByUid', 'updatedAt'
+          ])
+        ));
 
       allow delete: if isAdmin();
     }
