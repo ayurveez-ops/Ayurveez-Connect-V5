@@ -3215,22 +3215,56 @@ export async function savePrescriptionRecord(payload: {
   if (cleanComplaint) extraClinicalFields.chiefComplaint = cleanComplaint;
   if (cleanInvestigations.length > 0) extraClinicalFields.prescribedInvestigations = cleanInvestigations;
 
+  const safeDoctorName = String(payload.doctor.name || '').trim().slice(0, 120) || 'Doctor';
+  const safeDoctorDegree = String(payload.doctor.degree || '').trim().slice(0, 120) || 'BAMS';
+  const safeDoctorRegNumber =
+    String(payload.doctor.registrationNumber || '').trim().slice(0, 80) || 'N/A';
+  const safeDoctorStateCouncil = String(payload.doctor.stateCouncil || '').trim().slice(0, 120);
+  const safePatientName =
+    String(payload.appointment.patientName || '').trim().slice(0, 120) || 'Patient';
+  const parsedAge = Number(payload.appointment.patientAge);
+  const safePatientAge = Number.isFinite(parsedAge)
+    ? Math.max(0, Math.min(120, parsedAge))
+    : 0;
+  const safePatientGender: 'Female' | 'Male' | 'Other' =
+    payload.appointment.patientGender === 'Female' ||
+    payload.appointment.patientGender === 'Male' ||
+    payload.appointment.patientGender === 'Other'
+      ? payload.appointment.patientGender
+      : 'Other';
+  const rawDate = String(payload.appointment.date || '').trim();
+  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+    ? rawDate
+    : new Date().toISOString().slice(0, 10);
+  const safeDiagnosis = String(payload.diagnosis || '').trim().slice(0, 400) || 'Clinical Evaluation';
+  const safeClinicName = String(
+    payload.appointment.clinicName || payload.doctor.clinics[0]?.name || ''
+  ).slice(0, 160);
+  const safeClinicAddress = String(
+    payload.appointment.clinicAddress || payload.doctor.clinics[0]?.address || ''
+  ).slice(0, 300);
+  const safeClinicPhone = String(
+    payload.appointment.clinicPhone || payload.doctor.clinics[0]?.phone || ''
+  )
+    .trim()
+    .slice(0, 40);
+
   try {
     if (payload.existingId) {
       await updateDoc(rxRef, {
-        notes: payload.notes.trim().slice(0, 2500),
-        diagnosis: payload.diagnosis.trim().slice(0, 400),
+        notes: String(payload.notes || '').trim().slice(0, 2500),
+        diagnosis: safeDiagnosis,
         medicines: cleanMeds,
-        dietAdvice: payload.dietAdvice.trim().slice(0, 1500),
-        lifestyleAdvice: payload.lifestyleAdvice.trim().slice(0, 1500),
-        aiDraftUsed: payload.aiDraftUsed,
+        dietAdvice: String(payload.dietAdvice || '').trim().slice(0, 1500),
+        lifestyleAdvice: String(payload.lifestyleAdvice || '').trim().slice(0, 1500),
+        aiDraftUsed: Boolean(payload.aiDraftUsed),
         ...extraClinicalFields,
         ...safeMedicosFields,
         ...followUpFields,
         status: payload.status,
-        clinicName: (payload.appointment.clinicName || payload.doctor.clinics[0]?.name || '').slice(0, 160),
-        clinicAddress: (payload.appointment.clinicAddress || payload.doctor.clinics[0]?.address || '').slice(0, 300),
-        clinicPhone: (payload.appointment.clinicPhone || payload.doctor.clinics[0]?.phone || '').trim().slice(0, 40),
+        clinicName: safeClinicName,
+        clinicAddress: safeClinicAddress,
+        clinicPhone: safeClinicPhone,
         updatedAt: serverTimestamp(),
       });
       const updatedSnap = await getDoc(rxRef);
@@ -3241,24 +3275,24 @@ export async function savePrescriptionRecord(payload: {
       prescriptionId,
       appointmentId: payload.appointment.appointmentId,
       doctorId: payload.doctor.doctorId,
-      doctorName: payload.doctor.name,
-      doctorDegree: payload.doctor.degree,
-      doctorRegNumber: payload.doctor.registrationNumber,
-      doctorStateCouncil: payload.doctor.stateCouncil,
-      clinicName: (payload.appointment.clinicName || payload.doctor.clinics[0]?.name || '').slice(0, 160),
-      clinicAddress: (payload.appointment.clinicAddress || payload.doctor.clinics[0]?.address || '').slice(0, 300),
-      clinicPhone: (payload.appointment.clinicPhone || payload.doctor.clinics[0]?.phone || '').trim().slice(0, 40),
+      doctorName: safeDoctorName,
+      doctorDegree: safeDoctorDegree,
+      doctorRegNumber: safeDoctorRegNumber,
+      doctorStateCouncil: safeDoctorStateCouncil,
+      clinicName: safeClinicName,
+      clinicAddress: safeClinicAddress,
+      clinicPhone: safeClinicPhone,
       patientId: payload.appointment.patientId,
-      patientName: payload.appointment.patientName,
-      patientAge: payload.appointment.patientAge,
-      patientGender: payload.appointment.patientGender,
-      date: payload.appointment.date,
-      notes: payload.notes.trim().slice(0, 2500),
-      diagnosis: payload.diagnosis.trim().slice(0, 400),
+      patientName: safePatientName,
+      patientAge: safePatientAge,
+      patientGender: safePatientGender,
+      date: safeDate,
+      notes: String(payload.notes || '').trim().slice(0, 2500),
+      diagnosis: safeDiagnosis,
       medicines: cleanMeds,
-      dietAdvice: payload.dietAdvice.trim().slice(0, 1500),
-      lifestyleAdvice: payload.lifestyleAdvice.trim().slice(0, 1500),
-      aiDraftUsed: payload.aiDraftUsed,
+      dietAdvice: String(payload.dietAdvice || '').trim().slice(0, 1500),
+      lifestyleAdvice: String(payload.lifestyleAdvice || '').trim().slice(0, 1500),
+      aiDraftUsed: Boolean(payload.aiDraftUsed),
       ...extraClinicalFields,
       ...safeMedicosFields,
       ...followUpFields,
@@ -3269,6 +3303,82 @@ export async function savePrescriptionRecord(payload: {
     await setDoc(rxRef, record);
     return record as Prescription;
   } catch (err) {
+    const errCode = (err as { code?: string })?.code || 'unknown';
+    let ruleDiag: Record<string, unknown> = { errCode };
+    if (errCode === 'permission-denied') {
+      try {
+        const [exRxSnap, docSnap, userSnap, aptSnap] = await Promise.all([
+          getDoc(rxRef).catch(() => null),
+          auth.currentUser?.uid
+            ? getDoc(doc(db, 'doctors', auth.currentUser.uid)).catch(() => null)
+            : Promise.resolve(null),
+          auth.currentUser?.uid
+            ? getDoc(doc(db, 'users', auth.currentUser.uid)).catch(() => null)
+            : Promise.resolve(null),
+          getDoc(doc(db, 'appointments', payload.appointment.appointmentId)).catch(() => null),
+        ]);
+        const exData = exRxSnap?.exists() ? exRxSnap.data() : null;
+        const allowedAllKeys = new Set([
+          'prescriptionId', 'appointmentId', 'doctorId', 'doctorName', 'doctorDegree', 'doctorRegNumber', 'doctorStateCouncil',
+          'clinicName', 'clinicAddress', 'clinicPhone', 'patientId', 'patientName', 'patientAge', 'patientGender', 'date',
+          'notes', 'chiefComplaint', 'diagnosis', 'medicines', 'prescribedInvestigations', 'dietAdvice', 'lifestyleAdvice',
+          'aiDraftUsed', 'prakriti', 'agni', 'kostha', 'selectedAcharya', 'medicosData', 'followUpDays', 'followUpDuration',
+          'status', 'createdAt', 'updatedAt',
+        ]);
+        const updatePayloadKeys = [
+          'notes', 'diagnosis', 'medicines', 'dietAdvice', 'lifestyleAdvice', 'aiDraftUsed',
+          ...Object.keys(extraClinicalFields),
+          ...Object.keys(safeMedicosFields),
+          ...Object.keys(followUpFields),
+          'status', 'clinicName', 'clinicAddress', 'clinicPhone', 'updatedAt',
+        ];
+        const docData = docSnap?.exists() ? docSnap.data() : null;
+        const userData = userSnap?.exists() ? userSnap.data() : null;
+        const aptData = aptSnap?.exists() ? aptSnap.data() : null;
+        ruleDiag = {
+          errCode,
+          rxExists: Boolean(exData),
+          existingStatus: exData?.status,
+          existingDoctorId: exData?.doctorId,
+          existingCreatedAtType: exData?.createdAt ? typeof exData.createdAt : 'missing',
+          existingExtraKeys: exData ? Object.keys(exData).filter((k) => !allowedAllKeys.has(k)) : [],
+          existingMissingReq: exData
+            ? ['prescriptionId', 'appointmentId', 'doctorId', 'doctorName', 'doctorDegree', 'doctorRegNumber', 'patientId', 'patientName', 'patientAge', 'patientGender', 'date', 'diagnosis', 'medicines', 'status', 'createdAt', 'updatedAt'].filter((k) => !(k in exData))
+            : [],
+          updateKeys: updatePayloadKeys,
+          docExists: Boolean(docData),
+          docApproval: docData?.approvalStatus,
+          docBlocked: docData?.blocked,
+          userExists: Boolean(userData),
+          userBlocked: userData?.blocked,
+          aptExists: Boolean(aptData),
+          aptDoctorId: aptData?.doctorId,
+          aptPatientId: aptData?.patientId,
+          aptStatus: aptData?.status,
+          aptPaymentStatus: aptData?.paymentStatus,
+          tokenEmailVerified: (await auth.currentUser?.getIdTokenResult().catch(() => null))?.claims?.email_verified,
+        };
+      } catch {
+        // Ignore secondary diagnostic read errors
+      }
+    }
+    console.error('[savePrescriptionRecord] Write failed diagnostics:', {
+      mode: payload.existingId ? 'update' : 'create',
+      prescriptionId,
+      appointmentId: payload.appointment.appointmentId,
+      appointmentStatus: payload.appointment.status,
+      paymentStatus: payload.appointment.paymentStatus,
+      doctorId: payload.doctor.doctorId,
+      authUid: auth.currentUser?.uid,
+      status: payload.status,
+      patientGender: safePatientGender,
+      patientAge: safePatientAge,
+      date: safeDate,
+      diagnosisLen: safeDiagnosis.length,
+      medsCount: cleanMeds.length,
+      medicosLen: safeMedicosFields.medicosData?.length || 0,
+      ...ruleDiag,
+    });
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }

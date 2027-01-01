@@ -233,36 +233,18 @@ function resolveProviderChain(settings: AiRoutingSettings): AiProviderId[] {
   return ordered;
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-async function invokeGeminiJson(prompt: string, timeoutMs: number): Promise<string> {
+async function invokeGeminiJson(prompt: string): Promise<string> {
   const ai = getGeminiClientSingleton();
   if (!ai) throw new Error('GEMINI_API_KEY is not configured on the server.');
-  const interaction = await withTimeout(
-    ai.interactions.create({
-      model: GEMINI_MODEL,
-      input: prompt,
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-      },
-    }),
-    timeoutMs,
-    'Gemini'
-  );
+  const interaction = await ai.interactions.create({
+    model: GEMINI_MODEL,
+    input: prompt,
+    store: false,
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+    },
+  });
   return stripJsonCodeFences(interaction.output_text || '');
 }
 
@@ -271,7 +253,6 @@ async function invokeOpenAiCompatibleJson(
   apiKey: string,
   model: string,
   prompt: string,
-  timeoutMs: number,
   extraHeaders?: Record<string, string>,
   label = 'AI'
 ): Promise<string> {
@@ -294,7 +275,6 @@ async function invokeOpenAiCompatibleJson(
       temperature: 0.2,
       response_format: { type: 'json_object' },
     }),
-    signal: AbortSignal.timeout(timeoutMs),
   });
 
   if (!res.ok) {
@@ -308,7 +288,7 @@ async function invokeOpenAiCompatibleJson(
   return stripJsonCodeFences(content);
 }
 
-async function invokeAnthropicJson(prompt: string, timeoutMs: number): Promise<string> {
+async function invokeAnthropicJson(prompt: string): Promise<string> {
   const apiKey = getProviderApiKey('anthropic');
   const model = getProviderModel('anthropic');
   const res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -325,7 +305,6 @@ async function invokeAnthropicJson(prompt: string, timeoutMs: number): Promise<s
       messages: [{ role: 'user', content: prompt }],
       temperature: 0.2,
     }),
-    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -343,19 +322,17 @@ async function invokeAnthropicJson(prompt: string, timeoutMs: number): Promise<s
 
 async function invokeProviderById(
   id: AiProviderId,
-  prompt: string,
-  timeoutMs: number
+  prompt: string
 ): Promise<string> {
   switch (id) {
     case 'gemini':
-      return invokeGeminiJson(prompt, timeoutMs);
+      return invokeGeminiJson(prompt);
     case 'groq':
       return invokeOpenAiCompatibleJson(
         'https://api.groq.com/openai/v1/chat/completions',
         getProviderApiKey('groq'),
         getProviderModel('groq'),
         prompt,
-        timeoutMs,
         undefined,
         'Groq'
       );
@@ -365,7 +342,6 @@ async function invokeProviderById(
         getProviderApiKey('openrouter'),
         getProviderModel('openrouter'),
         prompt,
-        timeoutMs,
         {
           'HTTP-Referer': process.env.PUBLIC_SITE_URL || 'https://ayurveezconnect.com',
           'X-Title': 'Ayurveez Connect',
@@ -378,18 +354,16 @@ async function invokeProviderById(
         getProviderApiKey('openai'),
         getProviderModel('openai'),
         prompt,
-        timeoutMs,
         undefined,
         'OpenAI'
       );
     case 'anthropic':
-      return invokeAnthropicJson(prompt, timeoutMs);
+      return invokeAnthropicJson(prompt);
   }
 }
 
 export async function callAiJsonWithRouting(
-  prompt: string,
-  opts?: { timeoutMs?: number }
+  prompt: string
 ): Promise<AiJsonResult> {
   const settings = await getAdminAiRoutingSettings();
   const chain = resolveProviderChain(settings);
@@ -404,9 +378,8 @@ export async function callAiJsonWithRouting(
     const providerId = chain[i];
     attempted.push(providerId);
     const hasBackup = i < chain.length - 1;
-    const perCallTimeout = opts?.timeoutMs ?? (hasBackup ? 25000 : 60000);
     try {
-      const rawText = await invokeProviderById(providerId, prompt, perCallTimeout);
+      const rawText = await invokeProviderById(providerId, prompt);
       if (!rawText) {
         throw new Error(`Empty response from ${providerId}.`);
       }
@@ -430,36 +403,31 @@ export async function callAiJsonWithRouting(
 export async function callGeminiVisionJson(
   base64Data: string,
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp',
-  prompt: string,
-  timeoutMs = 22000
+  prompt: string
 ): Promise<string> {
   const ai = getGeminiClientSingleton();
   if (!ai) {
     throw new Error('GEMINI_API_KEY is not configured on the server.');
   }
-  const interaction = await withTimeout(
-    ai.interactions.create({
-      model: GEMINI_MODEL,
-      input: [
-        {
-          type: 'image',
-          mime_type: mimeType,
-          data: base64Data,
-        },
-        {
-          type: 'text',
-          text: prompt,
-        },
-      ],
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
+  const interaction = await ai.interactions.create({
+    model: GEMINI_MODEL,
+    input: [
+      {
+        type: 'image',
+        mime_type: mimeType,
+        data: base64Data,
       },
-    }),
-    timeoutMs,
-    'Gemini Vision'
-  );
+      {
+        type: 'text',
+        text: prompt,
+      },
+    ],
+    store: false,
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+    },
+  });
   return stripJsonCodeFences(interaction.output_text || '');
 }
 

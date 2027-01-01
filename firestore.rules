@@ -1779,39 +1779,49 @@ service cloud.firestore {
 
       allow update: if isVerified() &&
         isValidId(prescriptionId) &&
-        isValidPrescription(incoming(), prescriptionId) &&
         incoming().prescriptionId == existing().prescriptionId &&
         incoming().appointmentId == existing().appointmentId &&
         incoming().doctorId == existing().doctorId &&
         incoming().patientId == existing().patientId &&
-        incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
           (
-            existing().status == 'draft' &&
             existing().doctorId == request.auth.uid &&
             isApprovedDoctor(request.auth.uid) &&
+            existing().status in ['draft', 'approved'] &&
+            incoming().status in ['draft', 'approved'] &&
+            (existing().status == 'draft' || incoming().status == 'approved') &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'notes', 'chiefComplaint', 'diagnosis', 'medicines', 'prescribedInvestigations',
               'dietAdvice', 'lifestyleAdvice',
               'aiDraftUsed', 'prakriti', 'agni', 'kostha', 'selectedAcharya', 'medicosData',
               'followUpDays', 'followUpDuration',
               'status', 'clinicName', 'clinicAddress', 'clinicPhone', 'updatedAt'
-            ])
+            ]) &&
+            isOptString(incoming(), 'notes', 2500) &&
+            isOptString(incoming(), 'chiefComplaint', 1000) &&
+            incoming().diagnosis is string && incoming().diagnosis.size() >= 1 && incoming().diagnosis.size() <= 400 &&
+            incoming().medicines is list && incoming().medicines.size() <= 20 &&
+            (incoming().medicines.size() == 0 || incoming().medicines[0] is map) &&
+            (!('prescribedInvestigations' in incoming()) || (incoming().prescribedInvestigations is list && incoming().prescribedInvestigations.size() <= 20 && (incoming().prescribedInvestigations.size() == 0 || incoming().prescribedInvestigations[0] is string))) &&
+            isOptString(incoming(), 'dietAdvice', 1500) &&
+            isOptString(incoming(), 'lifestyleAdvice', 1500) &&
+            (!('aiDraftUsed' in incoming()) || incoming().aiDraftUsed is bool) &&
+            isOptString(incoming(), 'prakriti', 120) &&
+            isOptString(incoming(), 'agni', 80) &&
+            isOptString(incoming(), 'kostha', 80) &&
+            isOptString(incoming(), 'selectedAcharya', 60) &&
+            isOptString(incoming(), 'medicosData', 120000) &&
+            (!('followUpDays' in incoming()) || (incoming().followUpDays is number && incoming().followUpDays >= 0 && incoming().followUpDays <= 365)) &&
+            isOptString(incoming(), 'followUpDuration', 60) &&
+            isOptString(incoming(), 'clinicName', 160) &&
+            isOptString(incoming(), 'clinicAddress', 300) &&
+            isOptString(incoming(), 'clinicPhone', 40)
           ) ||
           (
-            existing().status == 'approved' &&
-            existing().doctorId == request.auth.uid &&
-            isApprovedDoctor(request.auth.uid) &&
-            incoming().status == 'approved' &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'notes', 'chiefComplaint', 'diagnosis', 'medicines', 'prescribedInvestigations',
-              'dietAdvice', 'lifestyleAdvice',
-              'aiDraftUsed', 'prakriti', 'agni', 'kostha', 'selectedAcharya', 'medicosData',
-              'followUpDays', 'followUpDuration',
-              'clinicName', 'clinicAddress', 'clinicPhone', 'updatedAt'
-            ])
+            isAdmin() &&
+            isValidPrescription(incoming(), prescriptionId) &&
+            incoming().createdAt == existing().createdAt
           )
         );
 
