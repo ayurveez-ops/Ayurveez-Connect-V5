@@ -423,6 +423,9 @@ export async function callGeminiVisionJson(
       },
     ],
     store: false,
+    generation_config: {
+      thinking_level: 'low',
+    },
     response_format: {
       type: 'text',
       mime_type: 'application/json',

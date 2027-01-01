@@ -2333,38 +2333,21 @@ function resolveProviderChain(settings) {
   pushIfReady("gemini");
   return ordered;
 }
-async function withTimeout(promise, timeoutMs, label) {
-  let timer;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
-      })
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-async function invokeGeminiJson(prompt, timeoutMs) {
+async function invokeGeminiJson(prompt) {
   const ai = getGeminiClientSingleton();
   if (!ai) throw new Error("GEMINI_API_KEY is not configured on the server.");
-  const interaction = await withTimeout(
-    ai.interactions.create({
-      model: GEMINI_MODEL,
-      input: prompt,
-      store: false,
-      response_format: {
-        type: "text",
-        mime_type: "application/json"
-      }
-    }),
-    timeoutMs,
-    "Gemini"
-  );
+  const interaction = await ai.interactions.create({
+    model: GEMINI_MODEL,
+    input: prompt,
+    store: false,
+    response_format: {
+      type: "text",
+      mime_type: "application/json"
+    }
+  });
   return stripJsonCodeFences(interaction.output_text || "");
 }
-async function invokeOpenAiCompatibleJson(url, apiKey, model, prompt, timeoutMs, extraHeaders, label = "AI") {
+async function invokeOpenAiCompatibleJson(url, apiKey, model, prompt, extraHeaders, label = "AI") {
   const res = await fetch(url, {
     method: "POST",
     headers: {
@@ -2383,8 +2366,7 @@ async function invokeOpenAiCompatibleJson(url, apiKey, model, prompt, timeoutMs,
       ],
       temperature: 0.2,
       response_format: { type: "json_object" }
-    }),
-    signal: AbortSignal.timeout(timeoutMs)
+    })
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
@@ -2394,7 +2376,7 @@ async function invokeOpenAiCompatibleJson(url, apiKey, model, prompt, timeoutMs,
   const content = data?.choices?.[0]?.message?.content || "";
   return stripJsonCodeFences(content);
 }
-async function invokeAnthropicJson(prompt, timeoutMs) {
+async function invokeAnthropicJson(prompt) {
   const apiKey = getProviderApiKey("anthropic");
   const model = getProviderModel("anthropic");
   const res = await fetch("https://api.anthropic.com/v1/messages", {
@@ -2410,8 +2392,7 @@ async function invokeAnthropicJson(prompt, timeoutMs) {
       system: "Respond strictly with a single valid raw JSON object matching the user schema. Do not include markdown fences or extra text.",
       messages: [{ role: "user", content: prompt }],
       temperature: 0.2
-    }),
-    signal: AbortSignal.timeout(timeoutMs)
+    })
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
@@ -2421,17 +2402,16 @@ async function invokeAnthropicJson(prompt, timeoutMs) {
   const text = (data?.content || []).filter((c) => c?.type === "text" && typeof c.text === "string").map((c) => c.text).join("");
   return stripJsonCodeFences(text);
 }
-async function invokeProviderById(id, prompt, timeoutMs) {
+async function invokeProviderById(id, prompt) {
   switch (id) {
     case "gemini":
-      return invokeGeminiJson(prompt, timeoutMs);
+      return invokeGeminiJson(prompt);
     case "groq":
       return invokeOpenAiCompatibleJson(
         "https://api.groq.com/openai/v1/chat/completions",
         getProviderApiKey("groq"),
         getProviderModel("groq"),
         prompt,
-        timeoutMs,
         void 0,
         "Groq"
       );
@@ -2441,7 +2421,6 @@ async function invokeProviderById(id, prompt, timeoutMs) {
         getProviderApiKey("openrouter"),
         getProviderModel("openrouter"),
         prompt,
-        timeoutMs,
         {
           "HTTP-Referer": process.env.PUBLIC_SITE_URL || "https://ayurveezconnect.com",
           "X-Title": "Ayurveez Connect"
@@ -2454,15 +2433,14 @@ async function invokeProviderById(id, prompt, timeoutMs) {
         getProviderApiKey("openai"),
         getProviderModel("openai"),
         prompt,
-        timeoutMs,
         void 0,
         "OpenAI"
       );
     case "anthropic":
-      return invokeAnthropicJson(prompt, timeoutMs);
+      return invokeAnthropicJson(prompt);
   }
 }
-async function callAiJsonWithRouting(prompt, opts) {
+async function callAiJsonWithRouting(prompt) {
   const settings = await getAdminAiRoutingSettings();
   const chain = resolveProviderChain(settings);
   if (chain.length === 0) {
@@ -2474,9 +2452,8 @@ async function callAiJsonWithRouting(prompt, opts) {
     const providerId = chain[i];
     attempted.push(providerId);
     const hasBackup = i < chain.length - 1;
-    const perCallTimeout = opts?.timeoutMs ?? (hasBackup ? 25e3 : 6e4);
     try {
-      const rawText = await invokeProviderById(providerId, prompt, perCallTimeout);
+      const rawText = await invokeProviderById(providerId, prompt);
       if (!rawText) {
         throw new Error(`Empty response from ${providerId}.`);
       }
@@ -2492,34 +2469,33 @@ async function callAiJsonWithRouting(prompt, opts) {
   }
   throw lastError instanceof Error ? lastError : new Error("All configured AI providers failed to respond.");
 }
-async function callGeminiVisionJson(base64Data, mimeType, prompt, timeoutMs = 22e3) {
+async function callGeminiVisionJson(base64Data, mimeType, prompt) {
   const ai = getGeminiClientSingleton();
   if (!ai) {
     throw new Error("GEMINI_API_KEY is not configured on the server.");
   }
-  const interaction = await withTimeout(
-    ai.interactions.create({
-      model: GEMINI_MODEL,
-      input: [
-        {
-          type: "image",
-          mime_type: mimeType,
-          data: base64Data
-        },
-        {
-          type: "text",
-          text: prompt
-        }
-      ],
-      store: false,
-      response_format: {
+  const interaction = await ai.interactions.create({
+    model: GEMINI_MODEL,
+    input: [
+      {
+        type: "image",
+        mime_type: mimeType,
+        data: base64Data
+      },
+      {
         type: "text",
-        mime_type: "application/json"
+        text: prompt
       }
-    }),
-    timeoutMs,
-    "Gemini Vision"
-  );
+    ],
+    store: false,
+    generation_config: {
+      thinking_level: "low"
+    },
+    response_format: {
+      type: "text",
+      mime_type: "application/json"
+    }
+  });
   return stripJsonCodeFences(interaction.output_text || "");
 }
 var BoundedTtlCache = class {

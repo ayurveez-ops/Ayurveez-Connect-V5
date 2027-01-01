@@ -5,7 +5,7 @@
   "outputDirectory": "dist",
   "functions": {
     "api/router.js": {
-      "maxDuration": 30,
+      "maxDuration": 300,
       "includeFiles": "firebase-applet-config.json"
     },
     "api/youpi/webhook.js": {
