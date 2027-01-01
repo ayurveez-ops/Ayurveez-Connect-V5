@@ -180,10 +180,16 @@ export async function listAllDoctorsForAdmin(): Promise<DoctorPublic[]> {
 }
 
 export async function getDoctorBySlug(slug: string): Promise<DoctorPublic | null> {
-  const cleanSlug = slug.trim().toLowerCase();
+  const cleanSlug = slug.trim().toLowerCase().replace(/^(?:dr-)+/, 'dr-');
   if (!/^[a-z0-9-]+$/.test(cleanSlug)) return null;
   try {
-    const slugSnap = await getDoc(doc(db, 'slugs', cleanSlug));
+    let slugSnap = await getDoc(doc(db, 'slugs', cleanSlug));
+    if (!slugSnap.exists() && cleanSlug.startsWith('dr-') && cleanSlug.length > 3) {
+      const bareSlug = cleanSlug.slice(3);
+      if (/^[a-z0-9-]+$/.test(bareSlug)) {
+        slugSnap = await getDoc(doc(db, 'slugs', bareSlug));
+      }
+    }
     if (!slugSnap.exists()) return null;
     const doctorId = (slugSnap.data() as { doctorId?: string }).doctorId;
     if (!doctorId) return null;

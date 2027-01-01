@@ -63,6 +63,7 @@ import {
   formatInr,
   getAllConfiguredDoctorSlots,
   getCurrentMonthKey,
+  getDoctorProfilePath,
   getDoctorBlockedSlotsForDate,
   getDoctorFacingStatusLabel,
   getScheduleForMode,
@@ -550,7 +551,7 @@ export const DoctorDashboardView: React.FC<DoctorDashboardViewProps> = ({
   const today = getTodayIso();
   const todayApts = appointments.filter((a) => a.date === today && a.status !== 'cancelled');
   const waitingCount = todayApts.filter((a) => a.status === 'waiting').length;
-  const bookingUrl = `${window.location.origin}/dr/${doctorProfile.slug}`;
+  const bookingUrl = `${window.location.origin}${getDoctorProfilePath(doctorProfile.slug)}`;
 
   const copyLink = () => {
     navigator.clipboard?.writeText(bookingUrl);

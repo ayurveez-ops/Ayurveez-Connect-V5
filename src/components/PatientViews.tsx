@@ -46,6 +46,7 @@ import {
   formatStatusLabel,
   getEffectiveFollowUpFee,
   getDoctorBlockedSlotsForDate,
+  getDoctorProfilePath,
   getFreeFollowUpExpiryIso,
   getScheduleForMode,
   getTodayIso,
@@ -191,7 +192,7 @@ export const MyAppointmentsView: React.FC<{ navigate: (next: AppRoute) => void }
 
   const handleBookFreeFollowUp = (apt: Appointment) => {
     const mode = apt.consultationMode || 'online';
-    const targetUrl = `/dr/${encodeURIComponent(apt.doctorSlug)}?followUpOf=${encodeURIComponent(
+    const targetUrl = `${getDoctorProfilePath(apt.doctorSlug)}?followUpOf=${encodeURIComponent(
       apt.appointmentId
     )}&mode=${encodeURIComponent(mode)}`;
     window.history.pushState({}, '', targetUrl);

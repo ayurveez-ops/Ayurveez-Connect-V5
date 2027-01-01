@@ -29,6 +29,7 @@ import { getCopy } from './lib/i18n';
 import {
   AYURVEEZ_SUPPORT_EMAIL,
   AYURVEEZ_SUPPORT_WHATSAPP,
+  getDoctorProfilePath,
   isAppointmentConfirmed,
   type Appointment,
   type SocialPlatform,
@@ -135,6 +136,10 @@ function parseRouteFromPath(pathname: string, search = '', hash = ''): AppRoute 
   if (drMatch && drMatch[1]) {
     return { view: 'doctor_profile', slug: drMatch[1].toLowerCase() };
   }
+  const singleDrMatch = cleanPath.match(/^\/(dr-[a-z0-9-]+)$/i);
+  if (singleDrMatch && singleDrMatch[1]) {
+    return { view: 'doctor_profile', slug: singleDrMatch[1].toLowerCase() };
+  }
   const teamMatch = cleanPath.match(/^\/team\/([a-z0-9-]+)$/i);
   if (teamMatch && teamMatch[1]) {
     return { view: 'team_portal', slug: teamMatch[1].toLowerCase() };
@@ -155,6 +160,10 @@ function parseRouteFromPath(pathname: string, search = '', hash = ''): AppRoute 
   const hashDrMatch = cleanHash.match(/^\/dr\/([a-z0-9-]+)$/i);
   if (hashDrMatch && hashDrMatch[1]) {
     return { view: 'doctor_profile', slug: hashDrMatch[1].toLowerCase() };
+  }
+  const hashSingleDrMatch = cleanHash.match(/^\/(dr-[a-z0-9-]+)$/i);
+  if (hashSingleDrMatch && hashSingleDrMatch[1]) {
+    return { view: 'doctor_profile', slug: hashSingleDrMatch[1].toLowerCase() };
   }
   const hashTeamMatch = cleanHash.match(/^\/team\/([a-z0-9-]+)$/i);
   if (hashTeamMatch && hashTeamMatch[1]) {
@@ -190,7 +199,7 @@ function parseRouteFromPath(pathname: string, search = '', hash = ''): AppRoute 
 }
 
 function pathForRoute(route: AppRoute): string {
-  if (route.view === 'doctor_profile') return `/dr/${route.slug}`;
+  if (route.view === 'doctor_profile') return getDoctorProfilePath(route.slug);
   if (route.view === 'team_portal') return `/team/${route.slug}`;
   if (route.view === 'view_prescription') return `/rx/${encodeURIComponent(route.prescriptionId)}`;
   if (route.view === 'find_doctor') return '/find-doctor';
@@ -279,6 +288,22 @@ const AppShell: React.FC = () => {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  // Normalize legacy /dr/<slug> or duplicate /dr-dr-<slug> links to /dr-<slug> in place
+  useEffect(() => {
+    if (route.view !== 'doctor_profile') return;
+    const canonicalPath = getDoctorProfilePath(route.slug);
+    if (!canonicalPath) return;
+    const params = new URLSearchParams(window.location.search);
+    const hadDrParam = params.has('dr');
+    if (hadDrParam) params.delete('dr');
+    const searchStr = params.toString() ? `?${params.toString()}` : '';
+    const currentFull = `${window.location.pathname}${window.location.search}`;
+    const targetFull = `${canonicalPath}${searchStr}`;
+    if (currentFull !== targetFull || window.location.hash) {
+      window.history.replaceState({}, '', targetFull);
+    }
+  }, [route]);
 
   const role = profile?.role;
 

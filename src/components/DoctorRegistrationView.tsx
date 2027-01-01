@@ -18,6 +18,7 @@ import {
   ALL_CLINIC_SLOTS,
   ALL_DAYS,
   DEFAULT_SLOTS,
+  getDoctorProfilePath,
   parseSlotToMinutes,
   type ClinicInfo,
   type ScheduleByMode,
@@ -333,7 +334,7 @@ export const DoctorRegistrationView: React.FC<DoctorRegistrationViewProps> = ({ 
           </h1>
           <p className="text-sm text-[#355248] leading-relaxed">
             {isApproved
-              ? `Your personal booking link /dr/${doctorProfile.slug} is live. Manage your queue, clinics, and prescriptions from your dashboard.`
+              ? `Your personal booking link ${getDoctorProfilePath(doctorProfile.slug)} is live. Manage your queue, clinics, and prescriptions from your dashboard.`
               : 'Thank you for submitting your credentials. Our admin team will review your registration certificate. Until approved, your profile will not appear publicly or receive patient bookings.'}
           </p>
           {isApproved ? (
@@ -367,7 +368,7 @@ export const DoctorRegistrationView: React.FC<DoctorRegistrationViewProps> = ({ 
             Application submitted
           </h1>
           <p className="text-sm text-[#355248] leading-relaxed">
-            Status: <strong className="text-[#9E7420]">Pending admin approval</strong>. Once verified, your public booking link will be <span className="font-mono text-[#0D3B2E]">/dr/{submittedSlug}</span>.
+            Status: <strong className="text-[#9E7420]">Pending admin approval</strong>. Once verified, your public booking link will be <span className="font-mono text-[#0D3B2E]">{getDoctorProfilePath(submittedSlug)}</span>.
           </p>
           <button
             type="button"

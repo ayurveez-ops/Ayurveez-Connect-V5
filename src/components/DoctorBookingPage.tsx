@@ -39,6 +39,7 @@ import {
   formatInr,
   getEffectiveFollowUpFee,
   getDoctorBlockedSlotsForDate,
+  getDoctorProfilePath,
   getFreeFollowUpExpiryIso,
   getMaxBookingIso,
   getScheduleForMode,
@@ -1161,10 +1162,11 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
       clearCheckoutDraft();
       clearFormDraft();
 
+      const doctorPath = getDoctorProfilePath(slug);
       const returnUrl =
         typeof window !== 'undefined'
-          ? `${window.location.origin}/dr/${slug}`
-          : `/dr/${slug}`;
+          ? `${window.location.origin}${doctorPath}`
+          : doctorPath;
 
       const checkoutUrl = buildBuiltInCheckoutUrl({
         bookingId: paymentQuote.bookingId,
@@ -1187,7 +1189,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
         setTakenSlots(refreshed);
         setStep('form');
         if (window.location.search.includes('step=payment')) {
-          window.history.replaceState({}, '', `/dr/${slug}`);
+          window.history.replaceState({}, '', getDoctorProfilePath(slug));
         }
       } else {
         window.setTimeout(() => {
@@ -1435,7 +1437,7 @@ export const DoctorBookingPage: React.FC<DoctorBookingPageProps> = ({ slug, navi
           if (step === 'payment') {
             setStep('form');
             if (window.location.search.includes('step=payment')) {
-              window.history.replaceState({}, '', `/dr/${slug}`);
+              window.history.replaceState({}, '', getDoctorProfilePath(slug));
             }
           } else {
             navigate({ view: 'find_doctor' });

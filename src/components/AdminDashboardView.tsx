@@ -43,6 +43,7 @@ import {
 } from '../lib/firestoreService';
 import {
   formatInr,
+  getDoctorProfilePath,
   formatTimestampDisplay,
   type Appointment,
   type ClinicInfo,
@@ -1131,7 +1132,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           {doc.degree} · Reg: {doc.registrationNumber} · {doc.stateCouncil}
                         </p>
                         <p className="text-xs text-[#4A645B]">
-                          /dr/{doc.slug} · Preferred Language:{' '}
+                          {getDoctorProfilePath(doc.slug)} · Preferred Language:{' '}
                           <strong className="text-[#0D3B2E]">
                             {doc.preferredLanguage || (doc.languages && doc.languages[0]) || 'English'}
                           </strong>
@@ -1580,7 +1581,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         {doc.degree} · {doc.experienceYears} yrs exp
                       </p>
                       <p className="text-xs text-[#4A645B]">
-                        Reg: {doc.registrationNumber} · {doc.stateCouncil} · /dr/{doc.slug}
+                        Reg: {doc.registrationNumber} · {doc.stateCouncil} · {getDoctorProfilePath(doc.slug)}
                       </p>
                       <p className="text-xs text-[#4A645B]">
                         Preferred Language:{' '}
@@ -2199,7 +2200,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         (doctorDetail.doctor.languages && doctorDetail.doctor.languages[0]) ||
                         'English'}
                     </div>
-                    <div><strong>Booking Slug:</strong> /dr/{doctorDetail.doctor.slug}</div>
+                    <div><strong>Booking Slug:</strong> {getDoctorProfilePath(doctorDetail.doctor.slug)}</div>
                     <div><strong>Available Days:</strong> {doctorDetail.doctor.availableDays.join(', ') || '—'}</div>
                     <div className="sm:col-span-2">
                       <strong>Time Slots:</strong> {doctorDetail.doctor.timeSlots.join(', ') || '—'}

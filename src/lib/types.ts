@@ -147,7 +147,7 @@ export function buildPatientFollowUpWhatsAppUrl(input: {
     (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '');
   const cleanOrigin = baseOrigin.replace(/\/+$/, '');
   const bookingLink =
-    cleanOrigin && input.bookingSlug ? `${cleanOrigin}/dr/${input.bookingSlug}` : '';
+    cleanOrigin && input.bookingSlug ? `${cleanOrigin}${getDoctorProfilePath(input.bookingSlug)}` : '';
   const cleanDx = stripSampleDraftLabel(input.diagnosis || '');
   const lines = [
     `Namaste ${input.patientName} ji,`,
@@ -815,11 +815,27 @@ export const ALL_CLINIC_SLOTS = [
 export function slugifyDoctorName(name: string): string {
   const base = name
     .toLowerCase()
-    .replace(/^dr\.?\s+/i, 'dr-')
+    .replace(/^(?:dr\.?\s+)+/i, 'dr-')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
+    .replace(/^(?:dr-)+/, 'dr-')
     .slice(0, 48);
   return base || 'ayurveda-doctor';
+}
+
+export function getDoctorProfilePath(slug?: string | null): string {
+  const clean = String(slug || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\/+/, '')
+    .replace(/^dr\//, '')
+    .replace(/[^a-z0-9-]/g, '')
+    .replace(/^-+|-+$/g, '');
+  if (!clean) return '';
+  const singleDrSlug = clean.startsWith('dr-')
+    ? clean.replace(/^(?:dr-)+/, 'dr-')
+    : `dr-${clean}`;
+  return `/${singleDrSlug}`;
 }
 
 export function buildLockId(doctorId: string, date: string, slot: string): string {
@@ -1673,6 +1689,28 @@ export function buildHealthReportUploadUrl(input: {
     : `${base}/health-report`;
 }
 
+function summarizeDiagnosisForWhatsApp(raw?: string, maxLength = 70): string {
+  const cleaned = String(raw || '')
+    .replace(/^(?:provisional\s+diagnosis|final\s+diagnosis|diagnosis|vyadhi\s*vinischaya)\s*[:\-–—]\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+
+  // Keep only the concise primary condition before long explanatory clauses.
+  const firstClause = cleaned.split(/\s*[;\n]\s*|\s+[—–-]\s+|\.\s+/)[0]?.trim() || cleaned;
+  const candidate = firstClause.length >= 4 ? firstClause : cleaned;
+
+  if (candidate.length <= maxLength) {
+    return candidate.replace(/[,:;.\-–—\s]+$/, '');
+  }
+
+  const sliced = candidate.slice(0, maxLength - 1);
+  const lastSpace = sliced.lastIndexOf(' ');
+  const trimmed = (lastSpace > 24 ? sliced.slice(0, lastSpace) : sliced)
+    .replace(/[,:;.\-–—(\s]+$/, '');
+  return trimmed ? `${trimmed}…` : candidate.slice(0, maxLength);
+}
+
 export function buildAdminMedicineOrderWhatsAppUrl(input: {
   patientName?: string;
   patientPhone?: string;
@@ -1697,6 +1735,8 @@ export function buildAdminMedicineOrderWhatsAppUrl(input: {
     ? `Dr. ${input.doctorName?.replace(/^Dr\.?\s*/i, '').trim() || 'Doctor'}`
     : 'Ayurveez Team';
 
+  const shortDiagnosis = summarizeDiagnosisForWhatsApp(input.diagnosis);
+
   const medLines = input.medicines
     .map((m) => {
       const label = (m.medicineName || m.name || '').trim();
@@ -1718,7 +1758,7 @@ export function buildAdminMedicineOrderWhatsAppUrl(input: {
     input.patientPhone?.trim() ? `*Phone:* ${input.patientPhone.trim()}` : '',
     input.doctorName?.trim() ? `*Doctor:* ${input.doctorName.trim()}` : '',
     input.bookingId?.trim() ? `*Booking ID:* ${input.bookingId.trim()}` : '',
-    input.diagnosis?.trim() ? `*Diagnosis:* ${input.diagnosis.trim()}` : '',
+    shortDiagnosis ? `*Diagnosis:* ${shortDiagnosis}` : '',
     '',
     medLines.length > 0 ? '*Prescribed Medicines to Order:*' : '*Medicines:* Please share quotation for my prescription.',
     ...medLines,
@@ -1887,7 +1927,7 @@ export function buildReportCheckedFollowUpWhatsAppUrl(input: {
   const slug = (input.doctorSlug || apt.doctorSlug || '').trim();
   const bookingUrl =
     base && slug
-      ? `${base}/dr/${encodeURIComponent(slug)}?followUpOf=${encodeURIComponent(apt.appointmentId)}&mode=${encodeURIComponent(apt.consultationMode || 'online')}`
+      ? `${base}${getDoctorProfilePath(slug)}?followUpOf=${encodeURIComponent(apt.appointmentId)}&mode=${encodeURIComponent(apt.consultationMode || 'online')}`
       : '';
   const lines = [
     `Namaste ${apt.patientName?.trim() || 'Patient'} ji,`,
@@ -2089,7 +2129,7 @@ export function buildDoctorPrescriptionLink(input: {
   ).replace(/\/+$/, '');
   const rxId = (input.prescriptionId || '').trim();
   const slug = (input.doctorSlug || '').trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
-  if (!rxId) return base ? (slug ? `${base}/dr/${slug}` : base) : '';
+  if (!rxId) return base ? (slug ? `${base}${getDoctorProfilePath(slug)}` : base) : '';
   return `${base}/rx/${encodeURIComponent(rxId)}`;
 }
 
@@ -2192,13 +2232,15 @@ export function buildPatientMedicationWhatsAppUrl(input: {
       ? formatDisplayDate(resolvedFollowUpDate)
       : '';
 
+  const shortDiagnosis = summarizeDiagnosisForWhatsApp(input.diagnosis);
+
   const lines = [
     `Namaste ${input.patientName?.trim() || 'Patient'} ji,`,
     '',
     `Thank you for consulting *${input.doctorName || 'your Ayurvedic Doctor'}*${input.clinicName ? ` (${input.clinicName})` : ''}.`,
     `Your personalized Ayurvedic recovery plan is ready — starting your medicines on time helps your body respond faster before symptoms deepen.`,
     input.bookingId?.trim() ? `*Booking ID:* ${input.bookingId.trim()}` : '',
-    input.diagnosis?.trim() ? `*Diagnosis:* ${input.diagnosis.trim()}` : '',
+    shortDiagnosis ? `*Diagnosis:* ${shortDiagnosis}` : '',
     '',
     input.prescriptionUrl?.trim()
       ? `*📄 Official Prescription Pad:*\n${input.prescriptionUrl.trim()}`
