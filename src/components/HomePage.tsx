@@ -276,7 +276,7 @@ export const HomePage: React.FC<HomePageProps> = ({ navigate, scrollToSection })
         </div>
       </section>
 
-      {/* About Section */}
+      {/* About Ayurveez Connect Section */}
       <section id="about" className="max-w-7xl mx-auto px-5 sm:px-8 lg:px-12 py-16 sm:py-20">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
           <div className="lg:col-span-5 space-y-2">
@@ -290,6 +290,9 @@ export const HomePage: React.FC<HomePageProps> = ({ navigate, scrollToSection })
           <div className="lg:col-span-7 space-y-4 text-base text-[#2C4A3F] leading-relaxed">
             <p>{aboutP1}</p>
             {aboutP2 && <p>{aboutP2}</p>}
+            <p className="pt-2 text-sm font-semibold text-[#0D3B2E]">
+              Dr. Ravi Shankar Sharma <span className="text-[#9E7420] font-medium">— Founder, Ayurveez</span>
+            </p>
           </div>
         </div>
       </section>
